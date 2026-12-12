@@ -5,6 +5,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 import traceback
 
@@ -2220,7 +2221,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
 def download_redis_version_wv(redis_filename: str):
     """
     Downloads a specific Redis version package from the official release site
-    to the current working directory.
+    to the tarball directory (<redisBinaryBase>/tarballs/), not the working directory.
 
     Args:
         redis_filename: The filename of the Redis release (e.g., 'redis-7.2.4.tar.gz').
@@ -2230,15 +2231,17 @@ def download_redis_version_wv(redis_filename: str):
     """
     base_url = "https://download.redis.io/releases/"
     download_url = f"{base_url}{redis_filename}"
-    # Use the current working directory for downloads
-    download_dir = os.getcwd()
+    # Tarballs are kept under redisBinaryBase, not in the working directory
+    download_dir = redisTarballDir().rstrip('/')
+    os.makedirs(download_dir, exist_ok=True)
     download_path = os.path.join(download_dir, redis_filename)
 
-    # First check if the file already exists locally
-    if os.path.exists(download_path):
+    # First check if the file already exists (tarball directory, or the working directory for older downloads)
+    existing_path = findRedisTarball(redis_filename)
+    if existing_path:
         return f"""
         <div class="warning-message" id="file-exists-message">
-            <p>File '{redis_filename}' already exists in '{download_dir}'!</p>
+            <p>File '{redis_filename}' already exists in '{os.path.dirname(existing_path)}'!</p>
             <p>You can use the existing file for extraction and compilation.</p>
         </div>
         """
@@ -2314,7 +2317,7 @@ def download_redis_version_wv(redis_filename: str):
 #upload from local
 def upload_redis_version_wv(upload_file, filename):
     """
-    Saves an uploaded Redis version package to the project directory.
+    Saves an uploaded Redis version package to the tarball directory (<redisBinaryBase>/tarballs/).
 
     Args:
         upload_file: The uploaded file content
@@ -2334,12 +2337,13 @@ def upload_redis_version_wv(upload_file, filename):
             </div>
             """
 
-        # Use the current working directory for storing uploads
-        download_dir = os.getcwd()
+        # Tarballs are kept under redisBinaryBase, not in the working directory
+        download_dir = redisTarballDir().rstrip('/')
+        os.makedirs(download_dir, exist_ok=True)
         file_path = os.path.join(download_dir, filename)
 
-        # Check if file already exists
-        if os.path.exists(file_path):
+        # Check if file already exists (tarball directory, or the working directory for older uploads)
+        if findRedisTarball(filename):
             return f"""
             <div class="warning-message" id="file-exists-message">
                 <p>File {filename} already exists!</p>
@@ -2371,10 +2375,11 @@ def upload_redis_version_wv(upload_file, filename):
 
 
 #step1 extract & compile
-def extract_compile_redis_wv(redis_tarfile):
+def extract_compile_redis_wv(redis_tarfile, with_modules=False):
     """
     Extract and compile Redis from a previously downloaded tarball for web UI.
     Then copy the compiled binaries to the redisBinaryBase directory.
+    with_modules: Redis 8+ only: build with the bundled modules (default: core only).
     Returns HTML content with the operation results.
     """
     try:
@@ -2399,72 +2404,66 @@ def extract_compile_redis_wv(redis_tarfile):
             """
 
         redis_version = version_match.group(1)
+        with_modules = resolve_with_modules_wv(redis_version, with_modules)
 
-        # Check if file exists
-        if not os.path.exists(redis_tarfile):
+        # Building with modules: this host must have every dependency (checked before extracting anything)
+        if with_modules:
+            module_prereq = check_redis_module_requirements()
+            if not module_prereq['ok']:
+                import html as _html
+                return f"""
+                <div class="error-message">
+                    <h4 style="color: red;">❌ Missing dependencies for building Redis modules</h4>
+                    <pre style="white-space: pre-wrap;">{_html.escape(module_prereq['message'])}</pre>
+                    <p>Install them and try again, or build without modules. Nothing was changed.</p>
+                </div>
+                """
+
+        # Find the tarball (tarball directory first, then the working directory)
+        tar_path = findRedisTarball(redis_tarfile)
+        if not tar_path:
             return f"""
             <div class="error-message">
                 <p style="color: orange; font-weight: bold;">File not found!</p>
-                <p>The file {redis_tarfile} does not exist in the current directory.</p>
+                <p>The file {redis_tarfile} was not found in {redisTarballDir()} or in the working directory.</p>
             </div>
             """
 
-        # Extract the tarball
-        logWrite(pareLogFile, f"Extracting {redis_tarfile}...")
-        extract_cmd = f"tar -xf {redis_tarfile}"
-        extract_status, extract_output = subprocess.getstatusoutput(extract_cmd)
+        # Extract and compile in a temporary build area, then copy the result to redisBinaryBase.
+        # The working directory stays clean.
+        import html as _html
+        logWrite(pareLogFile, f"Compiling Redis {redis_version} from {tar_path} (temporary build area)...")
+        result = buildAndPublishRedis(tar_path, redis_version, with_modules)
+        target_dir = result['target'].rstrip('/')
 
-        if extract_status != 0:
+        if not result['ok']:
+            logWrite(pareLogFile, f"Redis {redis_version}: {result['message']}")
+            details = _html.escape(result['output'][-6000:])
+            if result['step'] == 'copy':
+                return f"""
+                <div class="warning-message">
+                    <h4 style="color: orange; font-weight: bold;">Compilation Successful, But Copy Failed</h4>
+                    <p>Redis {redis_version} compiled successfully, but failed to copy to {target_dir}. Error output:</p>
+                    <pre style="padding: 10px; border-left: 4px solid orange;">{details}</pre>
+                </div>
+                """
+            title = 'Extraction Failed!' if result['step'] == 'extract' else 'Compilation Failed!'
             return f"""
             <div class="error-message">
-                <p style="color: orange; font-weight: bold;">Extraction Failed!</p>
-                <p>Failed to extract {redis_tarfile}. Error output:</p>
-                <pre style="padding: 10px; border-left: 4px solid orange;">{extract_output}</pre>
+                <p style="color: orange; font-weight: bold;">{title}</p>
+                <p>{_html.escape(result['message'])}. Error output:</p>
+                <pre style="padding: 10px; border-left: 4px solid orange;">{details}</pre>
             </div>
             """
 
-        # Compile Redis
-        logWrite(pareLogFile, f"Compiling Redis {redis_version}...")
-        compile_cmd = f"cd redis-{redis_version} && make"
-        compile_status, compile_output = subprocess.getstatusoutput(compile_cmd)
-
-        if compile_status != 0:
-            return f"""
-            <div class="error-message">
-                <p style="color: orange; font-weight: bold;">Compilation Failed!</p>
-                <p>Failed to compile Redis {redis_version}. Error output:</p>
-                <pre style="padding: 10px; border-left: 4px solid orange;">{compile_output}</pre>
-            </div>
-            """
-
-        # Successful compilation
-        logWrite(pareLogFile, f"Redis {redis_version} compiled successfully")
-
-        # Create target directory if it doesn't exist
-        target_dir = f"{redisBinaryBase}redis-{redis_version}"
-        os.makedirs(os.path.dirname(target_dir), exist_ok=True)
-
-        # Copy the compiled binaries to the redisBinaryBase directory
-        logWrite(pareLogFile, f"Copying Redis {redis_version} to {target_dir}...")
-        rsync_cmd = f"rsync -a --delete redis-{redis_version}/ {target_dir}/"
-        copy_status, copy_output = subprocess.getstatusoutput(rsync_cmd)
-
-        if copy_status != 0:
-            return f"""
-            <div class="warning-message">
-                <h4 style="color: orange; font-weight: bold;">Compilation Successful, But Copy Failed</h4>
-                <p>Redis {redis_version} compiled successfully, but failed to copy to {target_dir}. Error output:</p>
-                <pre style="padding: 10px; border-left: 4px solid orange;">{copy_output}</pre>
-            </div>
-            """
-
+        logWrite(pareLogFile, f"Redis {redis_version} compiled successfully and copied to {target_dir}")
         return f"""
         <div class="success-message">
             <h4 style="color: green; font-weight: bold;">Redis {redis_version} Compiled Successfully</h4>
             <p style="color: green;">Redis version {redis_version} has been extracted and compiled successfully.</p>
             <div class="code-output" style="padding: 10px; border-left: 4px solid green;">
-                <p>✓ Extracted: {redis_tarfile}</p>
-                <p>✓ Compiled: redis-{redis_version}</p>
+                <p>✓ Package: {tar_path}</p>
+                <p>✓ Compiled in a temporary build area (removed afterwards)</p>
                 <p>✓ Copied to: {target_dir}</p>
                 <p>✓ Binary location: {target_dir}/src/</p>
             </div>
@@ -2696,15 +2695,19 @@ def start_server_nodes_wv(server_ip, redis_version):
 
 
 #step2 extract & compile
-def redisNewBinaryCopier_wv(redis_version, compile_each_server=True):
+def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
     """
-    Copies newly compiled Redis binaries to all servers in the cluster.
-    When compile_each_server is True, remote servers compile Redis from the tarball.
-    When compile_each_server is False, remote servers receive the compiled binary tree via rsync.
+    Distributes a Redis version to all servers in the cluster. A binary compiled here only runs on a
+    server with the same OS and CPU, so:
+      mode 'copy' ("Deploy a compiled version"): every server receives the compiled binary tree via rsync;
+                  a server with another OS or CPU is reported, nothing is compiled.
+      mode 'auto' ("Compile & Distribute"): servers with the same OS and CPU receive the compiled
+                  tree; only a server that differs compiles Redis itself from the tarball.
 
     Args:
-        redis_version: The version of Redis to copy (e.g., 7.2.4)
-        compile_each_server: Whether to compile Redis on each remote server
+        redis_version: The version of Redis to distribute (e.g., 7.2.4)
+        mode: 'copy' or 'auto'
+        with_modules: Redis 8+ only: a server that compiles itself builds with the bundled modules
 
     Returns:
         HTML-formatted result of the operation
@@ -2724,8 +2727,8 @@ def redisNewBinaryCopier_wv(redis_version, compile_each_server=True):
         source_dir = f"{redisBinaryBase}redis-{redis_version}/"
         tar_file = f"redis-{redis_version}.tar.gz"
 
-        # Copy mode requires the compiled binary tree to exist locally.
-        if not compile_each_server and not os.path.exists(source_dir):
+        # Copying needs the compiled binary tree on this server.
+        if mode == 'copy' and not os.path.exists(source_dir):
             return f"""
             <div class="error-message">
                 <p style="color: orange; font-weight: bold;">Source Directory Not Found</p>
@@ -2766,6 +2769,7 @@ def redisNewBinaryCopier_wv(redis_version, compile_each_server=True):
             skipped_servers += 1
 
         # Handle remote servers
+        local_platform = serverPlatform(None)
         for server_ip in remote_servers:
             # Check if server is reachable
             if not pingServer(server_ip):
@@ -2773,16 +2777,21 @@ def redisNewBinaryCopier_wv(redis_version, compile_each_server=True):
                 failed_copies += 1
                 continue
 
-            if compile_each_server:
-                # Compile on remote server (handles different CPU architectures)
-                if not os.path.isfile(tar_file):
-                    results.append(f"<p style='color: red;'>❌ Redis tarball not found locally: {tar_file}</p>")
+            # Same OS and CPU: the binary compiled here runs there. Another OS or CPU: it cannot.
+            remote_platform = serverPlatform(server_ip)
+            compile_there = (mode == 'auto' and remote_platform is not None and remote_platform != local_platform)
+
+            if compile_there:
+                # This server differs from the host: it compiles Redis itself
+                if not findRedisTarball(tar_file):
+                    results.append(f"<p style='color: red;'>❌ Redis tarball not found locally: {tar_file} (looked in {redisTarballDir()} and the working directory)</p>")
                     failed_copies += 1
                     continue
 
-                results.append(f"<p>🔧 Compiling Redis {redis_version} on remote server {server_ip}...</p>")
+                results.append(f"<p>🔧 {server_ip} is {remote_platform} (this server: {local_platform}), compiling Redis {redis_version} there...</p>")
 
-                compile_result = compile_redis_remote_wv(server_ip, tar_file, redis_version)
+                compile_result = compile_redis_remote_wv(
+                    server_ip, tar_file, redis_version, resolve_with_modules_wv(redis_version, with_modules))
 
                 if compile_result['success']:
                     results.append(f"<p style='color: green;'>✅ Successfully compiled Redis {redis_version} on {server_ip}</p>")
@@ -2793,8 +2802,19 @@ def redisNewBinaryCopier_wv(redis_version, compile_each_server=True):
                     results.append(f"<p style='color: red;'>❌ Failed to compile Redis {redis_version} on {server_ip}: {compile_result.get('message', 'Unknown error')}</p>")
                     failed_copies += 1
             else:
+                if remote_platform is None:
+                    results.append(f"<p style='color: red;'>❌ Could not read the OS and CPU of {server_ip} over SSH.</p>")
+                    failed_copies += 1
+                    continue
+                # A binary compiled here only runs on a server with the same OS and CPU
+                platform_problem = platform_copy_problem_wv(server_ip, local_platform, remote_platform)
+                if platform_problem:
+                    results.append(f"<p style='color: red;'>❌ {platform_problem}</p>")
+                    failed_copies += 1
+                    continue
+
                 # Copy the already compiled binaries to the remote server.
-                results.append(f"<p>📦 Copying compiled Redis {redis_version} to remote server {server_ip}...</p>")
+                results.append(f"<p>📦 Copying compiled Redis {redis_version} to remote server {server_ip} (same OS and CPU)...</p>")
 
                 copy_result = copy_redis_binary_remote_wv(server_ip, redis_version, source_dir)
 
@@ -2818,21 +2838,20 @@ def redisNewBinaryCopier_wv(redis_version, compile_each_server=True):
             results.append("<p>ℹ️ Cluster already exists, so nodes were not started by this deploy.</p>")
 
         # Generate the summary report
-        mode_label = "compiled" if compile_each_server else "copied"
         summary = f"""
         <div class="results-summary">
             <h4>Binary Distribution Summary</h4>
             <p>Total unique servers: {len(unique_servers)}</p>
             <p>Local servers (skipped - already compiled): {skipped_servers}</p>
-            <p>Remote servers {mode_label}: {remote_compiled if compile_each_server else remote_copied}</p>
+            <p>Remote servers copied: {remote_copied} &middot; compiled on their own: {remote_compiled}</p>
             <p>Successfully processed: {successful_copies} servers</p>
             <p>Failed: {failed_copies} servers</p>
         </div>
         """
 
-        # Combine summary and detailed results
+        # Combine summary and detailed results (data-failed lets the web UI chain steps reliably)
         return f"""
-        <div class="operation-results">
+        <div class="operation-results" data-failed="{failed_copies}">
             {summary}
             <h4>Details:</h4>
             <div class="operation-details">
@@ -3346,8 +3365,9 @@ def get_available_redis_versions_wv():
                         if re.match(r'^\d+\.\d+\.\d+$', version):
                             compiled_versions.append(version)
         
-        # Check for available tar.gz files in current directory
-        for item in os.listdir('.'):
+        # Check for available tar.gz files: the tarball directory, plus older ones in the working directory
+        tarball_files = sorted({item for d in (redisTarballDir(), '.') if os.path.isdir(d) for item in os.listdir(d)})
+        for item in tarball_files:
             if item.startswith('redis-') and item.endswith('.tar.gz'):
                 version = item.replace('redis-', '').replace('.tar.gz', '')
                 if re.match(r'^\d+\.\d+\.\d+$', version):
@@ -3800,7 +3820,7 @@ def validate_cluster_nodes_wv():
         }
 
 
-def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, redis_version=None, compile_each_server=True):
+def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, redis_version=None, with_modules=False):
     """
     Web interface version of pareClusterMaker.
     Creates Redis cluster with step-by-step progress reporting.
@@ -3810,17 +3830,18 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
         skip_compile: If True, skip Redis compilation (use existing binaries)
         skip_start: If True, skip starting nodes (assume already running)
         redis_version: Redis version to use (if None, uses configured redisVersion)
-        compile_each_server: If True, compile Redis on each remote server; if False, copy the locally compiled binary to them
-        
+        with_modules: Redis 8+ only: build with the bundled modules (default: core only)
+
     Returns:
         HTML formatted result of the cluster creation process
     """
     global logWrite
-    
+
     # Use specified version or fall back to configured version
     selected_version = redis_version if redis_version else redisVersion
     selected_tar_file = f"redis-{selected_version}.tar.gz"
-    
+    with_modules = resolve_with_modules_wv(selected_version, with_modules)
+
     try:
         replication_number = str(replication_number)
         
@@ -3865,7 +3886,16 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                 <p>Available: {len(active_nodes)} active nodes.</p>
             </div>
             """
-        
+
+        # Compiling: verify the build dependencies (core tools, plus the module toolchain when modules are
+        # wanted) BEFORE changing anything
+        if doCompile and not skip_compile:
+            # This server compiles; a server with the same OS and CPU gets a copy (rsync), a server that
+            # differs compiles on its own: each needs what its role needs
+            modules_check = check_redis_modules_wv(selected_version, with_modules=bool(with_modules))
+            if not modules_check['ok']:
+                return modules_check_error_html_wv(modules_check)
+
         # Capture log messages
         log_messages = []
         original_logWrite = logWrite
@@ -3915,7 +3945,10 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             # Step 2: Compile Redis (optional)
             if doCompile and not skip_compile:
                 # Resume: reuse a local build that already runs instead of recompiling
-                local_build_ready = redis_binary_runs_wv(pareServerIp, f"redis-{selected_version}/src/redis-server", selected_version)
+                # (a build without modules is not reused when modules were asked for)
+                local_build_ready = (
+                    redis_binary_runs_wv(pareServerIp, f"{redisBinaryBase}redis-{selected_version}/src/redis-server", selected_version)
+                    and (not with_modules or redisBuiltWithModules(selected_version)))
 
                 if local_build_ready:
                     steps_html.append(f"""
@@ -3930,7 +3963,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         <strong>Step 2:</strong> Compiling Redis {selected_version}...
                     </div>
                     """)
-                    compile_result = compile_redis_wv(selected_tar_file, selected_version)
+                    compile_result = compile_redis_wv(selected_tar_file, selected_version, with_modules)
 
                 if compile_result['success']:
                     if not local_build_ready:
@@ -3952,7 +3985,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
 
                     local_copy_failed = False
                     for server in local_servers:
-                        local_copy = copy_redis_binary_local_wv(selected_version, f"redis-{selected_version}/")
+                        local_copy = copy_redis_binary_local_wv(selected_version, redisBuiltTree(selected_version))
                         if not local_copy['success']:
                             local_copy_failed = True
                             errors.append(f"Local binary copy failed on {server}: {local_copy['message']}")
@@ -3964,15 +3997,15 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         </div>
                         """)
 
-                    # Compile on remote servers (different architecture) or copy the local binary to them
+                    # Same OS and CPU as this server: copy the binary built here. A server that differs compiles on its own.
                     if remote_servers:
-                        action_label = 'Compiling on' if compile_each_server else 'Copying compiled Redis to'
                         steps_html.append(f"""
                         <div class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #17a2b8;">
-                            ⚙️ {action_label} {len(remote_servers)} remote server(s)...
+                            ⚙️ Distributing to {len(remote_servers)} remote server(s): a copy where the OS and CPU match this server, a compile where they differ...
                         </div>
                         """)
 
+                        local_platform = serverPlatform(None)
                         for remote_server in remote_servers:
                             remote_binary = f"{redisBinaryBase}redis-{selected_version}/src/redis-server"
 
@@ -3985,14 +4018,17 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                                 """)
                                 continue
 
-                            if compile_each_server:
-                                remote_result = compile_redis_remote_wv(remote_server, selected_tar_file, selected_version)
+                            remote_platform = serverPlatform(remote_server)
+                            if remote_platform is None:
+                                remote_result = {'success': False, 'message': 'could not read its OS and CPU over SSH'}
+                            elif remote_platform != local_platform:
+                                remote_result = compile_redis_remote_wv(remote_server, selected_tar_file, selected_version, with_modules)
                             else:
-                                remote_result = copy_redis_binary_remote_wv(remote_server, selected_version, f"redis-{selected_version}/")
+                                remote_result = copy_redis_binary_remote_wv(remote_server, selected_version, redisBuiltTree(selected_version))
                                 if remote_result['success'] and not redis_binary_runs_wv(remote_server, remote_binary, selected_version):
                                     remote_result = {
                                         'success': False,
-                                        'message': 'copied binary does not run on this server (built on a different OS or CPU). Use "Compile on each server".'
+                                        'message': 'the copied binary does not run on this server'
                                     }
 
                             if remote_result['success']:
@@ -4198,14 +4234,133 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
         """
 
 
-def compile_redis_wv(tar_file, version):
+def resolve_with_modules_wv(version, with_modules):
+    """
+    Normalize the web 'with_modules' flag for a Redis version.
+    Redis < 8 bundles no modules -> None (plain make, as before).
+    Redis 8+ -> explicit True/False; anything not asked for means core only.
+    """
+    if not redis_version_supports_modules(version):
+        return None
+    return bool(with_modules)
+
+
+def check_redis_modules_wv(redis_version=None, with_modules=True, include_remote=True):
+    """
+    Check what each server needs for a Compile & Distribute run, following the distribution plan:
+      this server           compiles: core build tools (+ module toolchain when with_modules)
+      same OS and CPU       gets a copy: rsync and a writable directory
+      different OS or CPU   compiles on its own: the same build tools as this server
+      unreachable           cannot be checked: reported, does not block (it is skipped at distribution)
+    Nothing is installed.
+
+    Returns a JSON-friendly dict:
+        {'ok': bool, 'modules': bool, 'local_platform': str,
+         'servers': [{'server', 'ok', 'message', 'missing': [...], 'warnings': [...],
+                      'action': 'build'|'copy'|'compile'|'unreachable', 'platform', 'note'}]}
+    """
+    # Redis < 8 bundles no modules: only the core build tools matter
+    if redis_version and not redis_version_supports_modules(redis_version):
+        with_modules = False
+    with_modules = bool(with_modules)
+
+    def entry(server, result, action, platform, note):
+        return {
+            'server': server,
+            'ok': result['ok'],
+            'message': result['message'],
+            'missing': [name for name, _ in result['missing_required']],
+            'warnings': [name for name, _ in result['missing_optional']],
+            'action': action,
+            'platform': platform,
+            'note': note,
+        }
+
+    local_platform = serverPlatform(None)
+    servers = [entry('this server (paredicma host)', check_redis_build_requirements(None, with_modules),
+                     'build', local_platform, f'compiles here ({local_platform})')]
+    if include_remote:
+        _, plan = redisDistributionPlan([node[0][0] for node in pareNodes if node[4]])
+        for item in plan:
+            ip = item['server']
+            if item['action'] == 'unreachable':
+                servers.append({'server': ip, 'ok': True, 'missing': [], 'warnings': [], 'action': 'unreachable',
+                                'platform': None, 'note': 'cannot be reached over SSH, it will be skipped',
+                                'message': f'Cannot reach {ip} over SSH: it will be skipped.'})
+            elif item['action'] == 'copy':
+                servers.append(entry(ip, check_redis_build_requirements(ip, False, 'copy'), 'copy',
+                                     item['platform'], 'gets a copy of this build (same OS and CPU)'))
+            else:
+                servers.append(entry(ip, check_redis_build_requirements(ip, with_modules), 'compile',
+                                     item['platform'], f"compiles on its own ({item['platform']})"))
+    return {'ok': all(s['ok'] for s in servers), 'modules': with_modules, 'local_platform': local_platform,
+            'servers': servers}
+
+
+def platform_copy_problem_wv(server_ip, local_platform, remote_platform):
+    """
+    Message when a binary compiled on this server cannot run on server_ip (other OS or CPU), else None.
+    An unreadable platform is not reported here: the copy itself fails with its own message.
+    """
+    if remote_platform is None or remote_platform == local_platform:
+        return None
+    return (f"{server_ip} is {remote_platform} but this server is {local_platform}: a copied binary cannot run there. "
+            f"It has to compile Redis itself.")
+
+
+def list_compiled_redis_versions_wv():
+    """
+    Compiled Redis versions found in redisBinaryBase on this server, newest first.
+    A version counts when redis-X.Y.Z/src/redis-server exists and is executable.
+    Returns [{'version': 'X.Y.Z', 'modules': bool}], where modules tells whether module
+    libraries (modules/*/*.so) were built with it.
+    """
+    import glob
+    versions = []
+    if not os.path.isdir(redisBinaryBase):
+        return versions
+    for name in os.listdir(redisBinaryBase):
+        match = re.fullmatch(r'redis-(\d+\.\d+\.\d+)', name)
+        if not match:
+            continue
+        root = os.path.join(redisBinaryBase, name)
+        server = os.path.join(root, 'src', 'redis-server')
+        if not (os.path.isfile(server) and os.access(server, os.X_OK)):
+            continue
+        versions.append({
+            'version': match.group(1),
+            'modules': bool(glob.glob(os.path.join(root, 'modules', '*', '*.so'))),
+        })
+    versions.sort(key=lambda v: tuple(int(x) for x in v['version'].split('.')), reverse=True)
+    return versions
+
+
+def modules_check_error_html_wv(check):
+    """HTML error block listing the failed servers of a check_redis_modules_wv() result."""
+    import html as _html
+    blocks = ''.join(
+        f"<p><strong>{_html.escape(s['server'])}</strong></p>"
+        f"<pre style='white-space: pre-wrap;'>{_html.escape(s['message'])}</pre>"
+        for s in check['servers'] if not s['ok'])
+    return f"""
+    <div class="error-message">
+        <h4 style="color: red;">❌ Missing build dependencies</h4>
+        <p>Install the items below, then try again. Nothing was changed.</p>
+        {blocks}
+    </div>
+    """
+
+
+def compile_redis_wv(tar_file, version, with_modules=None):
     """
     Compile Redis for web interface (non-interactive version).
-    
+
     Args:
         tar_file: Redis tar.gz filename
         version: Redis version string
-        
+        with_modules: None = plain make (legacy), False = core only,
+                      True = core + modules (dependencies are checked first)
+
     Returns:
         dict with success status and message
     """
@@ -4223,39 +4378,38 @@ def compile_redis_wv(tar_file, version):
                 f":: Optional compile tools missing: {', '.join(prereq['missing_optional'])}"
             )
 
-        # Check if tar file exists
-        if not os.path.isfile(tar_file):
+        if with_modules:
+            mod_prereq = check_redis_module_requirements()
+            if not mod_prereq['ok']:
+                return {
+                    'success': False,
+                    'message': mod_prereq['message']
+                }
+
+        # Find the tarball (tarball directory first, then the working directory)
+        tar_path = findRedisTarball(tar_file)
+        if not tar_path:
             return {
                 'success': False,
-                'message': f'Redis tar file not found: {tar_file}'
+                'message': f'Redis tar file not found: {tar_file} (looked in {redisTarballDir()} and the working directory)'
             }
-        
-        # Extract
-        extract_status, extract_output = subprocess.getstatusoutput(f'tar -xvf {tar_file}')
-        if extract_status != 0:
+
+        # Extract and compile in a temporary build area; the result is copied to redisBinaryBase/redis-<version>/
+        result = buildAndPublishRedis(tar_path, version, with_modules)
+        if not result['ok']:
+            tail = result['output'][-500:] if result['step'] in ('compile', 'copy') else ''
             return {
                 'success': False,
-                'message': f'Failed to extract {tar_file}: {extract_output}'
+                'message': result['message'] + (f': {tail}' if tail else '')
             }
-        
-        logWrite(pareLogFile, f':: {tar_file} was extracted.')
-        
-        # Compile
-        compile_output = subprocess.getoutput(f'cd redis-{version};make')
-        
-        if 'make test' not in compile_output and 'Error' in compile_output:
-            return {
-                'success': False,
-                'message': f'Compilation failed: {compile_output[-500:]}'  # Last 500 chars
-            }
-        
-        logWrite(pareLogFile, f':: Redis {version} compiled successfully.')
-        
+
+        logWrite(pareLogFile, f":: {result['message']}")
+
         return {
             'success': True,
             'message': f'Redis {version} compiled successfully'
         }
-        
+
     except Exception as e:
         return {
             'success': False,
@@ -4263,16 +4417,18 @@ def compile_redis_wv(tar_file, version):
         }
 
 
-def compile_redis_remote_wv(server_ip, tar_file, version):
+def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
     """
     Compile Redis on a remote server for web interface.
     This is necessary when remote servers have different CPU architectures.
-    
+
     Args:
         server_ip: IP address of the remote server
         tar_file: Redis tar.gz filename
         version: Redis version string
-        
+        with_modules: None = plain make (legacy), False = core only,
+                      True = core + modules (dependencies are checked first)
+
     Returns:
         dict with success status and message
     """
@@ -4297,12 +4453,21 @@ def compile_redis_remote_wv(server_ip, tar_file, version):
                 pareLogFile,
                 f":: {server_ip} :: Optional compile tools missing: {', '.join(prereq['missing_optional'])}"
             )
-        
-        # Check if tar file exists locally
-        if not os.path.isfile(tar_file):
+
+        if with_modules:
+            mod_prereq = check_redis_module_requirements(server_ip)
+            if not mod_prereq['ok']:
+                return {
+                    'success': False,
+                    'message': mod_prereq['message']
+                }
+
+        # Check if tar file exists locally (tarball directory first, then the working directory)
+        tar_path = findRedisTarball(tar_file)
+        if not tar_path:
             return {
                 'success': False,
-                'message': f'Redis tar file not found: {tar_file}'
+                'message': f'Redis tar file not found: {tar_file} (looked in {redisTarballDir()} and the working directory)'
             }
         
         # Create binary base directory on remote server
@@ -4316,7 +4481,7 @@ def compile_redis_remote_wv(server_ip, tar_file, version):
         logWrite(pareLogFile, f':: {server_ip} :: Copying Redis tar file...')
         
         scp_status, scp_output = subprocess.getstatusoutput(
-            f'scp {tar_file} {pareOSUser}@{server_ip}:{redisBinaryBase}')
+            f'scp {shlex.quote(tar_path)} {pareOSUser}@{server_ip}:{redisBinaryBase}')
         
         if scp_status != 0:
             return {
@@ -4331,15 +4496,15 @@ def compile_redis_remote_wv(server_ip, tar_file, version):
             f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{server_ip} -C "'
             f'cd {redisBinaryBase} && '
             f'rm -rf redis-{version} && '
-            f'tar -xvf {tar_file} && '
+            f'tar -xvf {os.path.basename(tar_path)} && '
             f'cd redis-{version} && '
-            f'make"'
+            + redisMakeCommand(with_modules, remote=True) + '"'
         )
-        
+
         compile_status, compile_output = subprocess.getstatusoutput(remote_compile_cmd)
-        
+
         # Check for successful compilation
-        if 'make test' in compile_output or 'Hint: It' in compile_output:
+        if redisBuildSucceeded(compile_output, with_modules):
             # Verify the binary exists
             verify_cmd = (
                 f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{server_ip} -C "'

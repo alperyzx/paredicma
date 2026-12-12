@@ -11,6 +11,14 @@ from pareFunc import *
 def pareClusterMaker(redisReplicationNumber):
     nodeNumber = 0
     serverList = []
+    withModules = None
+    if doCompile:
+        # Redis 8.0+: ask about modules and verify their dependencies BEFORE changing anything.
+        plannedServers = list({pareNode[0][0] for pareNode in pareNodes if pareNode[4]})
+        proceed, withModules = selectRedisModuleBuild(redisVersion, plannedServers)
+        if not proceed:
+            logWrite(pareLogFile, bcolors.WARNING + ' :: Cluster creation cancelled.' + bcolors.ENDC)
+            return
     makeDir(pareTmpDir)
     for pareNode in pareNodes:
         slaveOfWhom = ''
@@ -29,19 +37,28 @@ def pareClusterMaker(redisReplicationNumber):
         redisCurrentVersion = redisVersion
         
         # Compile locally first
-        if compileRedis(redisTarFileName, redisCurrentVersion):
+        if compileRedis(redisTarFileName, redisCurrentVersion, withModules):
+            # A binary compiled here runs on a server with the same OS and CPU (it just gets a copy);
+            # only a server that differs compiles Redis itself.
+            localPlatform, plan = redisDistributionPlan(myServers)
+            compileOn = {item['server'] for item in plan if item['action'] == 'compile'}
             for myServer in myServers:
                 if is_local_server(myServer):
                     # For local server, just copy the compiled binary to the binary directory
                     redisBinaryCopier(myServer, redisVersion)
-                else:
-                    # For remote servers, we need to compile on the remote server itself
-                    # because binaries are architecture-specific (Mac vs Linux, ARM vs x86)
-                    logWrite(pareLogFile, bcolors.WARNING + f' :: Remote server detected: {myServer}. Compiling Redis on remote server...' + bcolors.ENDC)
-                    if not compileRedisRemote(myServer, redisTarFileName, redisCurrentVersion):
+                elif myServer in compileOn:
+                    logWrite(pareLogFile, bcolors.WARNING + f' :: {myServer} differs from this server ({localPlatform}). Compiling Redis on the remote server...' + bcolors.ENDC)
+                    if not compileRedisRemote(myServer, redisTarFileName, redisCurrentVersion, withModules):
                         logWrite(pareLogFile, bcolors.FAIL + f' :: Failed to compile Redis on remote server {myServer}!' + bcolors.ENDC)
                         # Ask user if they want to continue
                         continueAnyway = input(bcolors.BOLD + f'\n Remote compilation failed on {myServer}. Continue anyway? (yes/no): ' + bcolors.ENDC)
+                        if continueAnyway.lower() != 'yes':
+                            return
+                else:
+                    logWrite(pareLogFile, bcolors.WARNING + f' :: {myServer} has the same OS and CPU as this server. Copying the compiled Redis...' + bcolors.ENDC)
+                    if not redisBinaryCopier(myServer, redisVersion):
+                        logWrite(pareLogFile, bcolors.FAIL + f' :: Failed to copy Redis to remote server {myServer}!' + bcolors.ENDC)
+                        continueAnyway = input(bcolors.BOLD + f'\n Copying to {myServer} failed. Continue anyway? (yes/no): ' + bcolors.ENDC)
                         if continueAnyway.lower() != 'yes':
                             return
         else:
