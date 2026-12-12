@@ -1,12 +1,11 @@
-/redis*
 /paredicma.done
 /pareNodeList.py
 /pareConfig.py
+/temparedicma/
 /*.log
 __pycache__/
 *.pyc
 *pid
 __pycache__
-redis*
 *.swp
 *.pid
