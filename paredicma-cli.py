@@ -591,7 +591,8 @@ def main():
                         if pareNode[4]:
                             serverList.append(nodeIP)
                     myServers = list(set(serverList))
-                    if (os.path.isfile(newTarFile) and newTarFile[len(newTarFile) - 7:] == '.tar.gz' and (
+                    # the tarball is looked up in the tarball directory first, then in the working directory
+                    if (findRedisTarball(newTarFile) and newTarFile[len(newTarFile) - 7:] == '.tar.gz' and (
                             newTarFile[:6]) == 'redis-'):
                         newRedisVersion = newTarFile[6:len(newTarFile) - 7]
                         if newRedisVersion == redisVersion:
@@ -599,15 +600,28 @@ def main():
                                 bcolors.WARNING + '!!! New redis version equals to current version !!! Operation '
                                                   'canceled. !!!' + bcolors.ENDC)
                         else:
-                            if compileRedis(newTarFile, newRedisVersion):
+                            # Redis 8.0+: ask about modules and verify dependencies before compiling
+                            proceed, withModules = selectRedisModuleBuild(newRedisVersion, myServers)
+                            if not proceed:
+                                print(bcolors.WARNING + ' :: Upgrade cancelled. Nothing was changed.' + bcolors.ENDC)
+                                noProblem = False
+                            elif compileRedis(newTarFile, newRedisVersion, withModules):
+                                # Same OS and CPU as this server: a copy of the build. Another OS or CPU: compile there.
+                                localPlatform, plan = redisDistributionPlan(myServers)
+                                compileOn = {item['server'] for item in plan if item['action'] == 'compile'}
                                 for myServer in myServers:
                                     if is_local_server(myServer):
                                         # For local server, copy the compiled binary
                                         noProblem = redisNewBinaryCopier(myServer, newRedisVersion)
+                                    elif myServer not in compileOn:
+                                        logWrite(pareLogFile, bcolors.WARNING + f' :: {myServer} has the same OS and CPU as this server. Copying the compiled Redis...' + bcolors.ENDC)
+                                        noProblem = redisNewBinaryCopier(myServer, newRedisVersion)
+                                        if not noProblem:
+                                            logWrite(pareLogFile, bcolors.FAIL + f' :: Failed to copy Redis to remote server {myServer}!' + bcolors.ENDC)
                                     else:
-                                        # For remote servers, compile on the remote server (different architecture)
-                                        logWrite(pareLogFile, bcolors.WARNING + f' :: Remote server detected: {myServer}. Compiling Redis on remote server...' + bcolors.ENDC)
-                                        noProblem = compileRedisRemote(myServer, newTarFile, newRedisVersion)
+                                        # This server differs (OS or CPU): it compiles Redis itself
+                                        logWrite(pareLogFile, bcolors.WARNING + f' :: {myServer} differs from this server ({localPlatform}). Compiling Redis on remote server...' + bcolors.ENDC)
+                                        noProblem = compileRedisRemote(myServer, newTarFile, newRedisVersion, withModules)
                                         if not noProblem:
                                             logWrite(pareLogFile, bcolors.FAIL + f' :: Failed to compile Redis on remote server {myServer}!' + bcolors.ENDC)
                                     if not noProblem:

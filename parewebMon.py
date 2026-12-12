@@ -39,6 +39,176 @@ router = APIRouter()
 
 APP_PREFIX = "/paredicma"
 
+# --- "Build with modules" option shared by the Maker and Maintenance pages (Redis 8+) ---
+# One checkbox + dependency report per place that starts a build. The JS is injected into each
+# page's <script>; the checkbox is the single source of truth for the with_modules parameter.
+MODULES_UI_JS = """
+        const MODULES_CHECK_URL = '__APP_PREFIX__/maintain/modules-check/';
+
+        function modulesVersionOf(text) {
+            const m = /(\\d+)\\.(\\d+)\\.(\\d+)/.exec(text || '');
+            return m ? m[0] : '';
+        }
+
+        // Redis 8.0+ bundles modules. Unknown version: treat as applicable.
+        function modulesApplies(version) {
+            return !version || parseInt(String(version).split('.')[0], 10) >= 8;
+        }
+
+        function modulesEsc(s) {
+            return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        // Fills a <select> with the compiled Redis versions found in the binary directory on this server.
+        // `preferred` (e.g. the version just compiled) is selected when it exists, else the current choice is kept,
+        // else the newest version.
+        async function loadCompiledVersions(selectId, preferred) {
+            const sel = document.getElementById(selectId);
+            if (!sel) return;
+            const current = sel.value;
+            try {
+                const resp = await fetch('__APP_PREFIX__/maintain/compiled-redis-versions/');
+                const data = await resp.json();
+                sel.innerHTML = '';
+                if (!data.versions.length) {
+                    sel.innerHTML = '<option value="">No compiled versions found</option>';
+                    return;
+                }
+                data.versions.forEach(function(v) {
+                    const o = document.createElement('option');
+                    o.value = v.version;
+                    o.textContent = v.version + (v.modules ? ' (with modules)' : '');
+                    sel.appendChild(o);
+                });
+                // preferred version first, then whatever was selected before, else the newest
+                [preferred, current].some(function(want) {
+                    if (want && data.versions.some(function(v) { return v.version === want; })) { sel.value = want; return true; }
+                    return false;
+                });
+            } catch (e) {
+                sel.innerHTML = '<option value="">Could not list versions</option>';
+            }
+        }
+
+        // Show the modules checkbox only for versions that have modules (Redis 8+).
+        function modulesSync(boxId, version) {
+            // Only the checkbox row hides; the report stays, because the core build tools are checked for every version.
+            const row = document.getElementById(boxId + '_row');
+            const box = document.getElementById(boxId);
+            if (!row || !box) return;
+            const applies = modulesApplies(version);
+            row.style.display = applies ? 'flex' : 'none';
+            if (!applies && box.checked) {
+                box.checked = false;
+                modulesClearReport(boxId);      // the report was for the module toolchain
+            }
+        }
+
+        function modulesClearReport(boxId) {
+            const out = document.getElementById(boxId + '_result');
+            const recheck = document.getElementById(boxId + '_recheck');
+            if (out) out.innerHTML = '';
+            if (recheck) recheck.style.display = 'none';
+        }
+
+        // Is "build with modules" requested for this version?
+        function modulesWanted(boxId, version) {
+            const box = document.getElementById(boxId);
+            return !!box && box.checked && modulesApplies(version);
+        }
+
+        // Last dependency check per box: the plan (who compiles, who gets a copy) for the confirmation dialogs.
+        const modulesLastCheck = {};
+
+        // The per-server plan as a list for a confirmation dialog.
+        function modulesPlanHtml(boxId) {
+            const d = modulesLastCheck[boxId];
+            if (!d) return '';
+            return '<ul style="margin-top: 10px;">' + d.servers.map(function(s) {
+                return '<li><strong>' + modulesEsc(s.server) + ':</strong> ' + modulesEsc(s.note) + '</li>';
+            }).join('') + '</ul>';
+        }
+
+        // Runs the dependency check and renders the report: what each server needs for its role.
+        //   this server        compiles: the core build tools, plus the module toolchain when "Build with modules" is ticked
+        //   same OS and CPU    gets a copy of this server's build: rsync
+        //   other OS or CPU    compiles on its own: the same build tools as this server
+        // Resolves true when nothing is missing. An unreachable server is shown but does not block.
+        async function modulesRunCheck(boxId, version) {
+            const modules = modulesWanted(boxId, version);
+            const out = document.getElementById(boxId + '_result');
+            const recheck = document.getElementById(boxId + '_recheck');
+            if (recheck) recheck.style.display = '';
+            out.innerHTML = '<span style="color:#6c757d;">Checking all servers...</span>';
+            try {
+                const resp = await fetch(MODULES_CHECK_URL + '?redis_version=' + encodeURIComponent(version || '') + '&modules=' + modules);
+                const data = await resp.json();
+                modulesLastCheck[boxId] = data;
+                // One line per server that is fine; the full message only for servers with a problem
+                let html = '';
+                data.servers.forEach(function(s) {
+                    const note = s.note ? ' <span style="color:#6c757d;">&mdash; ' + modulesEsc(s.note) + '</span>' : '';
+                    if (s.action === 'unreachable') {
+                        html += '<div style="padding:1px 0;"><span style="color:#e0a800;">⚠</span> ' + modulesEsc(s.server) + note + '</div>';
+                    } else if (s.ok) {
+                        const warn = s.message.split('\\n').filter(function(l) { return /^\\s*warning:/.test(l); })
+                            .map(function(l) { return l.replace(/^\\s*warning:\\s*/, ''); }).join('; ');
+                        html += '<div style="padding:1px 0;"><span style="color:#28a745;">✓</span> ' + modulesEsc(s.server) + note +
+                            (warn ? ' <span style="color:#6c757d;">(' + modulesEsc(warn) + ')</span>' : '') + '</div>';
+                    } else {
+                        html += '<div style="border-left:3px solid #dc3545;padding:2px 8px;margin:4px 0;"><strong>✗ ' +
+                            modulesEsc(s.server) + '</strong>' + note + '<pre style="white-space:pre-wrap;margin:4px 0 0;font-size:12px;">' +
+                            modulesEsc(s.message) + '</pre></div>';
+                    }
+                });
+                if (!data.ok) {
+                    html += '<div style="color:#dc3545;">Install the missing items and Re-check' +
+                        (modules ? ', or untick &quot;Build with modules&quot;' : '') + '.</div>';
+                }
+                out.innerHTML = html;
+                return !!data.ok;
+            } catch (e) {
+                out.innerHTML = '<p style="color:#dc3545;">Could not check dependencies: ' + modulesEsc(e.message) + '</p>';
+                return false;
+            }
+        }
+""".replace('__APP_PREFIX__', APP_PREFIX)
+
+
+# Maintenance page, section 3 ("Version Upgrade"): JS expression for the selected Redis version.
+_MT3_VERSION_JS = "(modulesVersionOf(document.getElementById('selected-tarfile-display').textContent))"
+
+# Maker page, step 0 (download/upload + compile + distribute): JS expression for the selected Redis version.
+_MK0_VERSION_JS = "(modulesVersionOf(makerSelectedTarfile))"
+
+_MODULES_TITLE = ('Builds JSON, Search, Bloom and TimeSeries into Redis 8+. Needs cmake, Rust, clang 21, gcc 10+ '
+                  'and internet access on the server(s) that compile.')
+# Compact look for the buttons of the build flow (the page theme makes them large)
+_BTN_SM = 'padding: 5px 12px; font-size: 13px; margin: 2px 0;'
+
+
+def _modules_option_html(box_id: str, version_js: str, extra_html: str = "") -> str:
+    """
+    Checkbox + Re-check button + report area.
+    version_js: JS expression giving the Redis version.
+    extra_html: optional markup shown directly under the checkbox, above the report; it stays
+                visible when the checkbox itself is hidden (Redis < 8).
+    """
+    return f"""
+    <div id="{box_id}_wrap" class="modules-option" style="margin: 8px 0;">
+        <label id="{box_id}_row" style="display: flex; align-items: center; gap: 6px; width: 100%; max-width: none;" title="{_MODULES_TITLE}">
+            <input type="checkbox" id="{box_id}" style="margin: 0; flex: none;" onchange="modulesRunCheck('{box_id}', {version_js})">
+            <span><strong>Build with modules</strong>
+                <span style="color: #6c757d; font-size: 0.9em;">Redis 8+ &middot; needs cmake, Rust, clang 21, internet</span></span>
+        </label>
+        {extra_html}
+        <button type="button" id="{box_id}_recheck"
+                style="display: none; margin: 2px 0 0 19px; padding: 0; border: none; background: none; color: #4a9eff; cursor: pointer; text-decoration: underline; font-size: 0.9em;"
+                onclick="modulesRunCheck('{box_id}', {version_js})">Re-check</button>
+        <div id="{box_id}_result" style="margin: 4px 0 0 19px; font-size: 0.9em;"></div>
+    </div>
+    """
+
 @app.middleware("http")
 async def reload_nodes_middleware(request, call_next):
     """
@@ -3610,26 +3780,43 @@ async def maintain():
 <!-- Updated Section 3 -->
 <button class="collapsible">3 - Redis Cluster Nodes Version Upgrade</button>
 <div class="content">
-    <h3>Choose a redis tarball from local machine or direct from redis.io</h3>
+    <!-- Deploy an existing binary: copied to the nodes as it is. Independent of the build options below. -->
+    <div id="copy-binaries-container" style="margin-bottom: 4px;">
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+            <strong>Deploy a compiled version</strong>
+            <select id="redis_copy_version" style="min-width: 170px; padding: 4px 6px;"><option value="">Loading...</option></select>
+            <button id="copy-binaries-button" class="maintenance-button" style="{_BTN_SM}" onclick="copyRedisBinaries()">Deploy</button>
+            <span style="color: #6c757d; font-size: 0.9em;" title="Copies the existing binary to the nodes as it is. Nothing is compiled, whatever the options below say.">copies as is, no compiling</span>
+        </div>
+        <div id="deploy-only-result" style="margin-top: 8px;"></div>
+    </div>
+    <hr style="margin: 12px 0;">
+
+    <h3>Compile &amp; distribute another version</h3>
     <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 15px;">
         <form id="upload-redis-form" enctype="multipart/form-data" style="margin: 0; display: inline-block;">
-            <button class="maintenance-button" type="button" onclick="document.getElementById('redis_file').click()">Upload local file</button>
+            <button class="maintenance-button" style="{_BTN_SM}" type="button" onclick="document.getElementById('redis_file').click()">Upload local file</button>
             <input type="file" id="redis_file" name="upload_file" accept=".tar.gz" required style="display: none;" onchange="uploadRedisPackage()">
         </form>
         <span>OR</span>
         <form id="download-redis-form" onsubmit="downloadRedisVersion(event)" style="margin: 0; display: inline-flex; align-items: center; gap: 10px;">
-            <button id="download-redis-button" class="maintenance-button" type="submit">Download from redis.io</button>
+            <button id="download-redis-button" class="maintenance-button" style="{_BTN_SM}" type="submit">Download from redis.io</button>
             <input type="text" id="redis_filename" name="redis_filename" required placeholder="e.g., redis-7.2.4.tar.gz" style="width:150px;">
         </form>
     </div>
     <span id="filename-validation-msg" style="color: red; font-size: 0.9em; display: block; margin-bottom: 10px;"></span>
-    
-    <!-- Extract and compile section (hidden by default) -->
-    <div id="extract-compile-container" style="display: none; margin-top: 15px;">
-        <button id="extract-compile-button" class="maintenance-button" onclick="extractCompileRedis()">Extract & Compile Package</button>
-        <span id="selected-tarfile-display" style="margin-left: 10px; font-style: italic;"></span>
+
+    <!-- Download/upload only selects the package. Compiling starts when the user clicks the button below. -->
+    <div id="upgrade-build-panel" style="margin-top: 12px;">
+        <div id="upgrade-package-line" style="display: none; margin-bottom: 4px;">Package: <strong id="selected-tarfile-display"></strong></div>
+
+        {_modules_option_html('mt3_modules', _MT3_VERSION_JS)}
+
+        <button id="build-distribute-button" class="maintenance-button" style="{_BTN_SM}" onclick="compileAndDistribute()" disabled title="Select a package first">Compile &amp; Distribute</button>
     </div>
-    
+
+    <div id="upgrade-flow-status" style="margin-top: 12px; font-weight: bold;"></div>
+
     <!-- Progress bar container -->
     <div id="progress-container" style="display: none; margin-top: 15px;">
         <div style="margin-bottom: 5px;">Extracting and compiling Redis package... (2mins)</div>
@@ -3642,20 +3829,8 @@ async def maintain():
     <!-- Results will appear here -->
     <div id="version-upgrade-result" style="margin-top: 15px;"></div>
 
-    <!-- Add the new section for copying binaries -->
-    <div id="copy-binaries-container" style="margin-top: 20px; padding-top: 15px; border-top: 1px solid #ddd;">
-        <h3>Deploy Redis Binary to Cluster Nodes</h3>
-        <p>After successful compilation, copy the Redis binary to all nodes in your cluster:</p>
-        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 15px;">
-            <button id="copy-binaries-button" class="maintenance-button" onclick="copyRedisBinaries()">Copy Binary to All Nodes</button>
-            <input type="text" id="redis_copy_version" placeholder="e.g., 7.2.4" style="width: 100px;">
-            <label style="display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-                <input type="checkbox" id="compile_each_server_checkbox">
-                Compile on each server
-            </label>
-        </div>
-        <div id="copy-binaries-result" style="margin-top: 15px;"></div>
-    </div>
+    <!-- Distribution result (also used by "Compile & Distribute") -->
+    <div id="copy-binaries-result" style="margin-top: 15px;"></div>
     
     <!-- New section for restarting slave nodes -->
     <div id="restart-slaves-container" style="margin-top: 20px; padding-top: 15px; border-top: 1px solid #ddd;">
@@ -3881,15 +4056,8 @@ async def maintain():
                
                // Check if download was successful
                if (html.includes('Successfully downloaded') || html.includes('already exists')) {{
-                   // Ask the user if they want to extract and compile
-                   showConfirmModal(
-                       'Extract and Compile?',
-                       '📦',
-                       `<p>Download successful!</p><p style="margin-top: 10px;">Do you want to extract and compile this Redis package?</p><p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take a few minutes.</p>`,
-                       'Extract & Compile',
-                       function() {{ extractCompileRedisWithProgress(redisFilename); }},
-                       false
-                   );
+                   // Only select the package. Compiling starts when the user clicks "Compile & Distribute".
+                   selectUpgradePackage(redisFilename);
                }}
            }})
            .catch(error => {{
@@ -4289,17 +4457,9 @@ async def maintain():
                 // Update the result area
                 resultDiv.innerHTML = html;
                 
-                // If upload was successful, ask user if they want to extract and compile
+                // If the upload worked, just select the package; the user starts compiling when ready
                 if (html.includes('Successfully uploaded') || html.includes('file-exists-message')) {{
-                    // Ask the user if they want to extract and compile
-                    showConfirmModal(
-                        'Extract and Compile?',
-                        '📦',
-                        `<p>File uploaded successfully!</p><p style="margin-top: 10px;">Do you want to extract and compile this Redis package?</p><p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take a few minutes.</p>`,
-                        'Extract & Compile',
-                        function() {{ extractCompileRedisWithProgress(file.name); }},
-                        false
-                    );
+                    selectUpgradePackage(file.name);
                 }}
             }})
             .catch(error => {{
@@ -4336,8 +4496,88 @@ async def maintain():
             document.getElementById('progress-container').style.display = 'none';
         }}
         
-        // Function to extract and compile Redis with progress bar
-        function extractCompileRedisWithProgress(redisFilename) {{
+{MODULES_UI_JS}
+
+        // Download/upload finished: remember the package. Nothing is compiled until the user clicks
+        // "Compile & Distribute", so the options (modules, compile on each server) can be chosen first.
+        function selectUpgradePackage(tarfile) {{
+            const version = modulesVersionOf(tarfile);
+            document.getElementById('selected-tarfile-display').textContent = tarfile;
+            document.getElementById('upgrade-package-line').style.display = '';
+            const buildButton = document.getElementById('build-distribute-button');
+            buildButton.disabled = false;
+            buildButton.title = '';
+            document.getElementById('upgrade-flow-status').innerHTML = '';
+            modulesSync('mt3_modules', version);   // the modules option only applies to Redis 8+
+            // show right away what each server still misses for its role (compile here, copy, or compile there)
+            modulesRunCheck('mt3_modules', version);
+            document.getElementById('upgrade-build-panel').scrollIntoView({{behavior: 'smooth', block: 'nearest'}});
+        }}
+
+        // Step 0: check dependencies and ask for confirmation. Steps 1+2 run in runCompileAndDistribute().
+        function compileAndDistribute() {{
+            const status = document.getElementById('upgrade-flow-status');
+            const tarfile = document.getElementById('selected-tarfile-display').textContent.trim();
+            if (!tarfile) {{
+                status.innerHTML = '<span style="color:#dc3545;">No Redis package selected. Upload or download one first.</span>';
+                return;
+            }}
+            const version = modulesVersionOf(tarfile);
+            const withModules = modulesWanted('mt3_modules', version);
+
+            // This server compiles. A server with the same OS and CPU gets a copy, one that differs compiles on
+            // its own: every server must have what its role needs.
+            modulesRunCheck('mt3_modules', version).then(function(depsOk) {{
+                if (!depsOk) {{
+                    status.innerHTML = '<span style="color:#dc3545;">Missing build dependencies (see the report above). ' +
+                        'Install them and click &quot;Re-check&quot;. Nothing was compiled.</span>';
+                    document.getElementById('mt3_modules_result').scrollIntoView({{behavior: 'smooth', block: 'center'}});
+                    return;
+                }}
+                const modulesRow = modulesApplies(version)
+                    ? '<ul style="margin-top: 10px;"><li><strong>Modules:</strong> ' +
+                      (withModules ? 'Yes (JSON, Search, Bloom, TimeSeries)' : 'No (Redis core only)') + '</li></ul>' : '';
+                showConfirmModal(
+                    'Compile and distribute Redis ' + version + '?',
+                    '📦',
+                    '<p>This will, in order:</p><ol style="margin-top: 10px;"><li>Extract and compile <strong>' + modulesEsc(tarfile) +
+                    '</strong> on this server</li><li>Distribute it: a copy to servers with the same OS and CPU, ' +
+                    'a compile on the servers that differ</li></ol>' + modulesPlanHtml('mt3_modules') + modulesRow +
+                    '<p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take several minutes.</p>',
+                    'Compile & Distribute',
+                    function() {{ runCompileAndDistribute(tarfile, version, withModules); }},
+                    false
+                );
+            }});
+        }}
+
+        // Step 1: compile on this server. Step 2: distribute to the nodes. Stops if step 1 fails.
+        function runCompileAndDistribute(tarfile, version, withModules) {{
+            const status = document.getElementById('upgrade-flow-status');
+            const button = document.getElementById('build-distribute-button');
+            button.disabled = true;
+            document.getElementById('copy-binaries-result').innerHTML = '';
+            status.textContent = 'Step 1 of 2: compiling Redis ' + version + ' on this server...';
+
+            extractCompileRedisRun(tarfile, withModules).then(function(compiled) {{
+                if (!compiled) {{
+                    status.innerHTML = '<span style="color:#dc3545;">Step 1 of 2 failed: Redis was not compiled (see below). Nothing was distributed.</span>';
+                    return;
+                }}
+                status.textContent = 'Step 2 of 2: distributing Redis ' + version + ' to the cluster nodes...';
+                loadCompiledVersions('redis_copy_version', version);   // the new build now shows in "Deploy a compiled version"
+                // 'auto': a copy for servers with the same OS and CPU, a compile on the ones that differ
+                return copyRedisBinariesRun(version, 'auto', withModules).then(function(distributed) {{
+                    status.innerHTML = distributed
+                        ? '<span style="color:#28a745;">✓ Redis ' + version + ' was compiled and distributed. Next: restart the nodes below.</span>'
+                        : '<span style="color:#dc3545;">Step 2 of 2 failed: not every server received Redis ' + version + ' (see below).</span>';
+                }});
+            }}).then(function() {{
+                button.disabled = false;
+            }});
+        }}
+
+        function extractCompileRedisRun(redisFilename, withModules) {{
             // Show progress bar
             showProgressBar();
             
@@ -4391,80 +4631,82 @@ async def maintain():
             }}, 1000);
             progressIntervals.push(continuousUpdateInterval);
             
-            // Begin the actual extraction and compilation
-            fetch('{APP_PREFIX}/maintain/extract-compile-redis/?redis_tarfile=' + encodeURIComponent(redisFilename))
+            // Begin the actual extraction and compilation. Resolves true when Redis was compiled.
+            return fetch('{APP_PREFIX}/maintain/extract-compile-redis/?redis_tarfile=' + encodeURIComponent(redisFilename) + '&with_modules=' + !!withModules)
                 .then(response => response.text())
                 .then(html => {{
                     // Clean up all progress intervals
                     progressIntervals.forEach(interval => clearTimeout(interval));
                     clearInterval(continuousUpdateInterval);
-                    
+
                     // Complete the progress bar
                     updateProgressBar(100, 'Process complete!');
-                    
+
                     // After a brief delay, hide progress bar and show result
                     setTimeout(() => {{
                         hideProgressBar();
                         document.getElementById('version-upgrade-result').innerHTML = html;
                     }}, 1000);
+                    return html.includes('class="success-message"');
                 }})
                 .catch(error => {{
                     // Clean up intervals
                     progressIntervals.forEach(interval => clearTimeout(interval));
                     clearInterval(continuousUpdateInterval);
-                    
+
                     // Hide progress and show error
                     hideProgressBar();
-                    document.getElementById('version-upgrade-result').innerHTML = 
+                    document.getElementById('version-upgrade-result').innerHTML =
                         `<div class="error-message"><p>Error during extraction/compilation:</p><pre>${{error.message}}</pre></div>`;
+                    return false;
                 }});
-        }}
-        
-        // Function to extract and compile Redis (for direct button click)
-        function extractCompileRedis() {{
-            const redisFilename = document.getElementById('selected-tarfile-display').textContent.trim();
-            if (redisFilename) {{
-                extractCompileRedisWithProgress(redisFilename);
-            }} else {{
-                document.getElementById('version-upgrade-result').innerHTML = 
-                    '<div class="error-message"><p>No Redis package selected. Please upload or download a package first.</p></div>';
-            }}
         }}
 
+        // "Deploy a compiled version": the existing binary is copied to the nodes as it is. It does not depend on
+        // the build options below: nothing is compiled. A server with another OS or CPU cannot use a copy;
+        // the report names it.
         function copyRedisBinaries() {{
-            const versionInput = document.getElementById('redis_copy_version');
-            const compileEachServerInput = document.getElementById('compile_each_server_checkbox');
-            const version = versionInput.value.trim();
-            const compileEachServer = compileEachServerInput.checked;
-            
-            // Basic validation
+            const version = document.getElementById('redis_copy_version').value.trim();
+            const result = document.getElementById('deploy-only-result');
             if (!version) {{
-                document.getElementById('copy-binaries-result').innerHTML = '<div class="error-message">Please enter a Redis version</div>';
+                result.innerHTML = '<div class="error-message">Select a compiled version</div>';
                 return;
             }}
-            
-            // Format validation (should be like 7.2.4)
-            const versionPattern = /^\\d+\\.\\d+\\.\\d+$/;
-            if (!versionPattern.test(version)) {{
-                document.getElementById('copy-binaries-result').innerHTML = '<div class="error-message"><p>Invalid version format. Use format like: 7.2.4</p></div>';
+            if (!/^\\d+\\.\\d+\\.\\d+$/.test(version)) {{
+                result.innerHTML = '<div class="error-message"><p>Invalid version format. Use format like: 7.2.4</p></div>';
                 return;
             }}
-            
-            // Show loading message
-            document.getElementById('copy-binaries-result').innerHTML = compileEachServer
-                ? '<p>Compiling Redis on each server. Please wait...</p>'
+            copyRedisBinariesRun(version, 'copy', false, 'deploy-only-result');
+        }}
+
+        // Distributes a compiled version to the cluster nodes (dependencies were checked by the caller).
+        // Resolves true when every server received it.
+        // mode 'copy': copy the compiled binary to every server. mode 'auto': copy to servers with the same
+        // OS and CPU, compile on the ones that differ (withModules applies to those compiles).
+        function copyRedisBinariesRun(version, mode, withModules, resultId) {{
+            const result = document.getElementById(resultId || 'copy-binaries-result');
+            result.innerHTML = mode === 'auto'
+                ? '<p>Distributing: a copy for servers with the same OS and CPU, a compile on the others. Please wait...</p>'
                 : '<p>Copying the compiled Redis binary to all nodes in the cluster. Please wait...</p>';
-            
-            // Call the API endpoint
-            fetch(`{APP_PREFIX}/maintain/copy-redis-binaries/?redis_version=${{encodeURIComponent(version)}}&compile_each_server=${{compileEachServer}}`)
+            return fetch(`{APP_PREFIX}/maintain/copy-redis-binaries/?redis_version=${{encodeURIComponent(version)}}&mode=${{mode}}&with_modules=${{withModules}}`)
                 .then(response => response.text())
                 .then(html => {{
-                    document.getElementById('copy-binaries-result').innerHTML = html;
+                    result.innerHTML = html;
+                    // The report carries data-failed="<number of failed servers>"; error blocks have no report
+                    return html.includes('class="operation-results"') && html.includes('data-failed="0"');
                 }})
                 .catch(error => {{
-                    document.getElementById('copy-binaries-result').innerHTML = 
+                    result.innerHTML =
                         `<div class="error-message"><p>Error copying Redis binary:</p><pre>${{error.message}}</pre></div>`;
+                    return false;
                 }});
+        }}
+
+        // List the compiled versions in the "Deploy a compiled version" dropdown as soon as the page is ready
+        if (document.readyState === 'loading') {{
+            document.addEventListener('DOMContentLoaded', function() {{ loadCompiledVersions('redis_copy_version'); }});
+        }} else {{
+            loadCompiledVersions('redis_copy_version');
         }}
 
         let restartSlavesInProgress = false;
@@ -5455,15 +5697,46 @@ async def maintain_upload_redis(upload_file: UploadFile = File(...)):
         return HTMLResponse(content=error_html, status_code=500)
 
 
+@app.get("/maintain/compiled-redis-versions/")
+def maintain_compiled_redis_versions():
+    """Compiled Redis versions available in the binary directory (for the "Deploy only" dropdowns)."""
+    try:
+        return JSONResponse({'versions': list_compiled_redis_versions_wv()})
+    except Exception as e:
+        return JSONResponse({'versions': [], 'error': str(e)})
+
+
+@app.get("/maintain/modules-check/")
+def maintain_modules_check(redis_version: Optional[str] = None, scope: str = "all", modules: bool = True):
+    """
+    Check (without installing anything) what each server needs for a Compile & Distribute run:
+    this host compiles (core build tools, plus the module toolchain when modules=true, Redis 8+);
+    a server with the same OS and CPU only needs rsync to get a copy; a server that differs compiles
+    on its own and needs the build tools; an unreachable one is reported and skipped.
+    scope=all   -> this host and every remote server of the active nodes
+    scope=local -> this host only
+    Plain 'def' on purpose: the SSH checks block, so FastAPI runs this in its thread pool.
+    """
+    try:
+        return JSONResponse(check_redis_modules_wv(redis_version, with_modules=modules, include_remote=(scope != "local")))
+    except Exception as e:
+        return JSONResponse({'supported': True, 'ok': False,
+                             'servers': [{'server': 'check failed', 'ok': False, 'message': str(e),
+                                          'missing': [], 'warnings': []}]})
+
+
 @app.get("/maintain/extract-compile-redis/", response_class=HTMLResponse)
-async def maintain_extract_compile_redis(redis_tarfile: str = Query(..., title="Redis Tarfile", description="The filename of the Redis tarball to extract and compile (e.g., redis-7.2.4.tar.gz)")):
+async def maintain_extract_compile_redis(
+    redis_tarfile: str = Query(..., title="Redis Tarfile", description="The filename of the Redis tarball to extract and compile (e.g., redis-7.2.4.tar.gz)"),
+    with_modules: bool = Query(False, title="With Modules", description="Redis 8+: build with the bundled modules (default: core only)")
+):
     """
     Endpoint to extract and compile a Redis release package.
     Calls the extract_compile_redis_wv function.
     """
     try:
         # Call the function from pareFuncWeb.py
-        result_html = extract_compile_redis_wv(redis_tarfile)
+        result_html = extract_compile_redis_wv(redis_tarfile, with_modules)
         # Return the HTML response
         return HTMLResponse(content=result_html)
     except Exception as e:
@@ -5482,15 +5755,15 @@ async def maintain_extract_compile_redis(redis_tarfile: str = Query(..., title="
 @app.get("/maintain/copy-redis-binaries/", response_class=HTMLResponse)
 async def maintain_copy_redis_binaries(
     redis_version: str = Query(..., title="Redis Version", description="The version of Redis to copy (e.g., 7.2.4)"),
-    compile_each_server: bool = Query(True, title="Compile Each Server", description="Compile Redis on each remote server instead of copying the compiled package")
+    mode: str = Query("copy", title="Mode", description="copy: copy the compiled binary to every server (Deploy a compiled version). auto: copy to servers with the same OS and CPU, compile on the others (Compile & Distribute)."),
+    with_modules: bool = Query(False, title="With Modules", description="Redis 8+: a server that compiles on its own builds with the bundled modules (default: core only)")
 ):
     """
-    Endpoint to copy newly compiled Redis binaries to all nodes in the cluster.
-    Calls the redisNewBinaryCopier_wv function.
+    Endpoint to distribute a Redis version to all nodes in the cluster (see redisNewBinaryCopier_wv).
     """
     try:
         # Call the function from pareFuncWeb.py
-        result_html = redisNewBinaryCopier_wv(redis_version, compile_each_server=compile_each_server)
+        result_html = redisNewBinaryCopier_wv(redis_version, mode=("auto" if mode == "auto" else "copy"), with_modules=with_modules)
         # Return the HTML response
         return HTMLResponse(content=result_html)
     except Exception as e:
@@ -5828,26 +6101,43 @@ async def maker():
 
     <button class="collapsible">0 - Download/Upload Redis Package</button>
     <div class="content">
-        <h3>Choose a Redis tarball from local machine or download from redis.io</h3>
+        <!-- Deploy an existing binary: copied to the nodes as it is. Independent of the build options below. -->
+        <div id="maker-deploy-container" style="margin-bottom: 4px;">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+                <strong>Deploy a compiled version</strong>
+                <select id="maker_deploy_version" style="min-width: 170px; padding: 4px 6px;"><option value="">Loading...</option></select>
+                <button id="maker-deploy-button" class="maker-button" style="{_BTN_SM}" onclick="makerDeployToRemote()">Deploy</button>
+                <span style="color: #6c757d; font-size: 0.9em;" title="Copies the existing binary to the nodes as it is. Nothing is compiled, whatever the options below say.">copies as is, no compiling</span>
+            </div>
+            <div id="maker-deploy-only-result" style="margin-top: 8px;"></div>
+        </div>
+        <hr style="margin: 12px 0;">
+
+        <h3>Compile &amp; distribute another version</h3>
         <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 15px;">
             <form id="maker-upload-redis-form" enctype="multipart/form-data" style="margin: 0; display: inline-block;">
-                <button class="maker-button secondary" type="button" onclick="document.getElementById('maker_redis_file').click()">Upload local file</button>
+                <button class="maker-button secondary" style="{_BTN_SM}" type="button" onclick="document.getElementById('maker_redis_file').click()">Upload local file</button>
                 <input type="file" id="maker_redis_file" name="upload_file" accept=".tar.gz" required style="display: none;" onchange="makerUploadRedisPackage()">
             </form>
             <span>OR</span>
             <form id="maker-download-redis-form" onsubmit="makerDownloadRedisVersion(event)" style="margin: 0; display: inline-flex; align-items: center; gap: 10px;">
-                <button id="maker-download-redis-button" class="maker-button secondary" type="submit">Download from redis.io</button>
+                <button id="maker-download-redis-button" class="maker-button secondary" style="{_BTN_SM}" type="submit">Download from redis.io</button>
                 <input type="text" id="maker_redis_filename" name="redis_filename" required placeholder="e.g., redis-7.2.4.tar.gz" style="width:180px; padding: 8px;">
             </form>
         </div>
         <span id="maker-filename-validation-msg" style="color: red; font-size: 0.9em; display: block; margin-bottom: 10px;"></span>
-        
-        <!-- Extract and compile section (hidden by default) -->
-        <div id="maker-extract-compile-container" style="display: none; margin-top: 15px;">
-            <button id="maker-extract-compile-button" class="maker-button" onclick="makerExtractCompileRedis()">Extract & Compile Package</button>
-            <span id="maker-selected-tarfile-display" style="margin-left: 10px; font-style: italic;"></span>
+
+        <!-- Download/upload only selects the package. Compiling starts when the user clicks the button below. -->
+        <div id="maker-build-panel" style="margin-top: 12px;">
+            <div id="maker-package-line" style="display: none; margin-bottom: 4px;">Package: <strong id="maker-selected-tarfile-display"></strong></div>
+
+            {_modules_option_html('mk0_modules', _MK0_VERSION_JS)}
+
+            <button id="maker-build-distribute-button" class="maker-button" style="{_BTN_SM}" onclick="makerCompileAndDistribute()" disabled title="Select a package first">Compile &amp; Distribute</button>
         </div>
-        
+
+        <div id="maker-flow-status" style="margin-top: 12px; font-weight: bold;"></div>
+
         <!-- Progress bar container -->
         <div id="maker-progress-container" style="display: none; margin-top: 15px;">
             <div style="margin-bottom: 5px;">Extracting and compiling Redis package... (this may take a few minutes)</div>
@@ -5860,20 +6150,8 @@ async def maker():
         <!-- Results will appear here -->
         <div id="maker-download-result" style="margin-top: 15px;"></div>
         
-        <!-- Deploy to remote servers section -->
-        <div id="maker-deploy-container" style="display: none; margin-top: 20px; padding-top: 15px; border-top: 1px solid #ddd;">
-            <h3>Deploy Redis Binary to Remote Servers</h3>
-            <p>Compile Redis on remote servers with different CPU architectures, or copy the compiled binary to them:</p>
-            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 15px;">
-                <button id="maker-deploy-button" class="maker-button" onclick="makerDeployToRemote()">Deploy to Remote Servers</button>
-                <input type="text" id="maker_deploy_version" placeholder="e.g., 7.2.4" style="width: 100px; padding: 8px;">
-                <label style="display: flex; align-items: center; gap: 6px; white-space: nowrap;">
-                    <input type="checkbox" id="maker_compile_each_server" checked>
-                    Compile on each server
-                </label>
-            </div>
-            <div id="maker-deploy-result" style="margin-top: 15px;"></div>
-        </div>
+        <!-- Distribution result (also used by "Compile & Distribute") -->
+        <div id="maker-deploy-result" style="margin-top: 15px;"></div>
     </div>
 
     <button class="collapsible">1 - Check Cluster Status</button>
@@ -5953,12 +6231,7 @@ async def maker():
                 </label>
             </div>
             
-            <div style="margin-bottom: 15px;">
-                <label>
-                    <input type="checkbox" id="compile_each_server" name="compile_each_server" checked>
-                    Compile on each server (uncheck to copy the compiled binary to remote servers)
-                </label>
-            </div>
+            {_modules_option_html('mk4_modules', "document.getElementById('redis_version_select').value")}
 
             <div style="margin-bottom: 15px;">
                 <label>
@@ -6031,35 +6304,58 @@ async def maker():
                 }});
         }}
 
+{MODULES_UI_JS}
+
+        // Show the modules option only when the selected Redis version has modules (8+)
+        document.addEventListener('DOMContentLoaded', function() {{
+            const sel = document.getElementById('redis_version_select');
+            if (!sel) return;
+            modulesSync('mk4_modules', sel.value);
+            sel.addEventListener('change', function() {{ modulesSync('mk4_modules', sel.value); }});
+        }});
+
         function createCluster(event) {{
             event.preventDefault();
-            
+
             const form = document.getElementById('create-cluster-form');
             const redisVersion = document.getElementById('redis_version_select').value;
             const replication = document.getElementById('replication_number').value;
             const skipCompile = document.getElementById('skip_compile').checked;
-            const compileEachServer = document.getElementById('compile_each_server').checked;
             const skipStart = document.getElementById('skip_start').checked;
-            const remoteMode = compileEachServer ? 'Compile on each server' : 'Copy compiled binary to servers';
+            // Modules only matter when this run compiles Redis 8+
+            const withModules = !skipCompile && modulesWanted('mk4_modules', redisVersion);
+            const modulesRow = (!skipCompile && modulesApplies(redisVersion))
+                ? `<li><strong>Modules:</strong> ${{withModules ? 'Yes (JSON, Search, Bloom, TimeSeries)' : 'No (Redis core only)'}}</li>` : '';
 
-            // Confirm before creating
-            showConfirmModal(
-                'Create Redis Cluster?',
-                '🚀',
-                `<p>You are about to create a Redis cluster with:</p>
-                <ul style="margin-top: 10px;">
-                    <li><strong>Redis Version:</strong> ${{redisVersion}}</li>
-                    <li><strong>Replication Factor:</strong> ${{replication}}</li>
-                    <li><strong>Remote Servers:</strong> ${{remoteMode}}</li>
-                </ul>
-                <p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take several minutes.</p>`,
-                'Create Cluster',
-                function() {{ executeCreateCluster(redisVersion, replication, skipCompile, skipStart, compileEachServer); }},
-                false
-            );
+            // Dependencies must be complete BEFORE anything is created. This server compiles; a server with the
+            // same OS and CPU gets a copy, one that differs compiles on its own: each needs what its role needs.
+            (skipCompile ? Promise.resolve(true) : modulesRunCheck('mk4_modules', redisVersion)).then(function(depsOk) {{
+                if (!depsOk) {{
+                    document.getElementById('mk4_modules_result').scrollIntoView({{behavior: 'smooth', block: 'center'}});
+                    return;
+                }}
+
+                // Confirm before creating
+                showConfirmModal(
+                    'Create Redis Cluster?',
+                    '🚀',
+                    `<p>You are about to create a Redis cluster with:</p>
+                    <ul style="margin-top: 10px;">
+                        <li><strong>Redis Version:</strong> ${{redisVersion}}</li>
+                        <li><strong>Replication Factor:</strong> ${{replication}}</li>
+                        ${{modulesRow}}
+                        ${{skipCompile ? '<li><strong>Binaries:</strong> the existing ones are used (no compiling)</li>' : ''}}
+                    </ul>
+                    ${{skipCompile ? '' : modulesPlanHtml('mk4_modules')}}
+                    <p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take several minutes.</p>`,
+                    'Create Cluster',
+                    function() {{ executeCreateCluster(redisVersion, replication, skipCompile, skipStart, withModules); }},
+                    false
+                );
+            }});
         }}
 
-        function executeCreateCluster(redisVersion, replication, skipCompile, skipStart, compileEachServer) {{
+        function executeCreateCluster(redisVersion, replication, skipCompile, skipStart, withModules) {{
             document.getElementById('create-cluster-result').innerHTML = `
                 <div class="status-box info">
                     <h4>🔄 Creating Cluster with Redis ${{redisVersion}}...</h4>
@@ -6081,7 +6377,7 @@ async def maker():
                 replication_number: replication,
                 skip_compile: skipCompile,
                 skip_start: skipStart,
-                compile_each_server: compileEachServer
+                with_modules: !!withModules
             }});
             
             fetch('{APP_PREFIX}/maker/create-cluster/?' + params)
@@ -6135,13 +6431,8 @@ async def maker():
                     document.getElementById('maker-download-result').innerHTML = html;
                     
                     if (html.includes('Successfully downloaded') || html.includes('already exists')) {{
-                        makerSelectedTarfile = filename;
-                        document.getElementById('maker-extract-compile-container').style.display = 'block';
-                        document.getElementById('maker-selected-tarfile-display').textContent = filename;
-                        
-                        // Extract version and set deploy field
-                        const version = filename.replace('redis-', '').replace('.tar.gz', '');
-                        document.getElementById('maker_deploy_version').value = version;
+                        // Only select the package. Compiling starts when the user clicks "Compile & Distribute".
+                        makerSelectPackage(filename);
                     }}
                 }})
                 .catch(error => {{
@@ -6176,13 +6467,8 @@ async def maker():
                 document.getElementById('maker-download-result').innerHTML = html;
                 
                 if (html.includes('successfully') || html.includes('Success')) {{
-                    makerSelectedTarfile = file.name;
-                    document.getElementById('maker-extract-compile-container').style.display = 'block';
-                    document.getElementById('maker-selected-tarfile-display').textContent = file.name;
-                    
-                    // Extract version and set deploy field
-                    const version = file.name.replace('redis-', '').replace('.tar.gz', '');
-                    document.getElementById('maker_deploy_version').value = version;
+                    // Only select the package. Compiling starts when the user clicks "Compile & Distribute".
+                    makerSelectPackage(file.name);
                 }}
             }})
             .catch(error => {{
@@ -6191,17 +6477,93 @@ async def maker():
             }});
         }}
         
-        function makerExtractCompileRedis() {{
+        // Download/upload finished: remember the package. Nothing is compiled until the user clicks
+        // "Compile & Distribute", so the options (modules, compile on each server) can be chosen first.
+        function makerSelectPackage(tarfile) {{
+            const version = modulesVersionOf(tarfile);
+            makerSelectedTarfile = tarfile;
+            document.getElementById('maker-selected-tarfile-display').textContent = tarfile;
+            document.getElementById('maker-package-line').style.display = '';
+            const buildButton = document.getElementById('maker-build-distribute-button');
+            buildButton.disabled = false;
+            buildButton.title = '';
+            document.getElementById('maker-flow-status').innerHTML = '';
+            modulesSync('mk0_modules', version);   // the modules option only applies to Redis 8+
+            // show right away what each server still misses for its role (compile here, copy, or compile there)
+            modulesRunCheck('mk0_modules', version);
+            document.getElementById('maker-build-panel').scrollIntoView({{behavior: 'smooth', block: 'nearest'}});
+        }}
+
+        // Step 0: check dependencies and ask for confirmation. Steps 1+2 run in makerRunCompileAndDistribute().
+        function makerCompileAndDistribute() {{
+            const status = document.getElementById('maker-flow-status');
             if (!makerSelectedTarfile) {{
-                document.getElementById('maker-download-result').innerHTML = 
-                    '<div class="status-box error"><p>No Redis package selected.</p></div>';
+                status.innerHTML = '<span style="color:#dc3545;">No Redis package selected. Upload or download one first.</span>';
                 return;
             }}
-            
+            const tarfile = makerSelectedTarfile;
+            const version = modulesVersionOf(tarfile);
+            const withModules = modulesWanted('mk0_modules', version);
+
+            // This server compiles. A server with the same OS and CPU gets a copy, one that differs compiles on
+            // its own: every server must have what its role needs.
+            modulesRunCheck('mk0_modules', version).then(function(depsOk) {{
+                if (!depsOk) {{
+                    status.innerHTML = '<span style="color:#dc3545;">Missing build dependencies (see the report above). ' +
+                        'Install them and click &quot;Re-check&quot;. Nothing was compiled.</span>';
+                    document.getElementById('mk0_modules_result').scrollIntoView({{behavior: 'smooth', block: 'center'}});
+                    return;
+                }}
+                const modulesRow = modulesApplies(version)
+                    ? '<ul style="margin-top: 10px;"><li><strong>Modules:</strong> ' +
+                      (withModules ? 'Yes (JSON, Search, Bloom, TimeSeries)' : 'No (Redis core only)') + '</li></ul>' : '';
+                showConfirmModal(
+                    'Compile and distribute Redis ' + version + '?',
+                    '📦',
+                    '<p>This will, in order:</p><ol style="margin-top: 10px;"><li>Extract and compile <strong>' + modulesEsc(tarfile) +
+                    '</strong> on this server</li><li>Distribute it: a copy to servers with the same OS and CPU, ' +
+                    'a compile on the servers that differ</li></ol>' + modulesPlanHtml('mk0_modules') + modulesRow +
+                    '<p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take several minutes.</p>',
+                    'Compile & Distribute',
+                    function() {{ makerRunCompileAndDistribute(tarfile, version, withModules); }},
+                    false
+                );
+            }});
+        }}
+
+        // Step 1: compile on this server. Step 2: distribute to the nodes. Stops if step 1 fails.
+        function makerRunCompileAndDistribute(tarfile, version, withModules) {{
+            const status = document.getElementById('maker-flow-status');
+            const button = document.getElementById('maker-build-distribute-button');
+            button.disabled = true;
+            document.getElementById('maker-deploy-result').innerHTML = '';
+            status.textContent = 'Step 1 of 2: compiling Redis ' + version + ' on this server...';
+
+            makerExtractCompileRun(withModules).then(function(compiled) {{
+                if (!compiled) {{
+                    status.innerHTML = '<span style="color:#dc3545;">Step 1 of 2 failed: Redis was not compiled (see below). Nothing was distributed.</span>';
+                    return;
+                }}
+                status.textContent = 'Step 2 of 2: distributing Redis ' + version + ' to the cluster nodes...';
+                loadCompiledVersions('maker_deploy_version', version);   // the new build now shows in "Deploy a compiled version"
+                // 'auto': a copy for servers with the same OS and CPU, a compile on the ones that differ
+                return makerDeployRun(version, 'auto', withModules).then(function(distributed) {{
+                    status.innerHTML = distributed
+                        ? '<span style="color:#28a745;">✓ Redis ' + version + ' was compiled and distributed. Next: create the cluster (step 4).</span>'
+                        : '<span style="color:#dc3545;">Step 2 of 2 failed: not every server received Redis ' + version + ' (see below).</span>';
+                }});
+            }}).then(function() {{
+                button.disabled = false;
+            }});
+        }}
+
+        // Extracts and compiles the selected package on this server. Resolves true when Redis was compiled.
+        function makerExtractCompileRun(withModules) {{
             // Show progress bar
             document.getElementById('maker-progress-container').style.display = 'block';
             document.getElementById('maker-progress-bar').style.width = '0%';
             document.getElementById('maker-progress-status').textContent = 'Extracting...';
+            document.getElementById('maker-download-result').innerHTML = '';
             
             // Simulate progress
             let progress = 0;
@@ -6219,7 +6581,7 @@ async def maker():
                 }}
             }}, 2000);
             
-            fetch('{APP_PREFIX}/maintain/extract-compile-redis/?redis_tarfile=' + encodeURIComponent(makerSelectedTarfile))
+            return fetch('{APP_PREFIX}/maintain/extract-compile-redis/?redis_tarfile=' + encodeURIComponent(makerSelectedTarfile) + '&with_modules=' + !!withModules)
                 .then(response => response.text())
                 .then(html => {{
                     clearInterval(progressInterval);
@@ -6229,44 +6591,57 @@ async def maker():
                     setTimeout(() => {{
                         document.getElementById('maker-progress-container').style.display = 'none';
                         document.getElementById('maker-download-result').innerHTML = html;
-                        
-                        if (html.includes('successfully') || html.includes('Success') || html.includes('compiled')) {{
-                            document.getElementById('maker-deploy-container').style.display = 'block';
-                        }}
                     }}, 500);
+                    return html.includes('class="success-message"');
                 }})
                 .catch(error => {{
                     clearInterval(progressInterval);
                     document.getElementById('maker-progress-container').style.display = 'none';
                     document.getElementById('maker-download-result').innerHTML = 
                         '<div class="status-box error"><p>Compilation error: ' + error.message + '</p></div>';
+                    return false;
                 }});
         }}
-        
-        function makerDeployToRemote() {{
-            const version = document.getElementById('maker_deploy_version').value.trim();
-            
-            if (!version || !/^\\d+\\.\\d+\\.\\d+$/.test(version)) {{
-                document.getElementById('maker-deploy-result').innerHTML = 
-                    '<div class="status-box error"><p>Please enter a valid version (e.g., 7.2.4)</p></div>';
-                return;
-            }}
-            
-            const compileEachServer = document.getElementById('maker_compile_each_server').checked;
 
-            document.getElementById('maker-deploy-result').innerHTML =
-                '<p>Deploying Redis ' + version + ' to remote servers (' +
-                (compileEachServer ? 'compiling on each server' : 'copying compiled binary') + ')...</p>';
-
-            fetch('{APP_PREFIX}/maintain/copy-redis-binaries/?redis_version=' + encodeURIComponent(version) + '&compile_each_server=' + compileEachServer)
+        // Distributes a compiled version to the cluster nodes (dependencies were checked by the caller).
+        // Resolves true when every server received it.
+        // mode 'copy': copy the compiled binary to every server. mode 'auto': copy to servers with the same
+        // OS and CPU, compile on the ones that differ (withModules applies to those compiles).
+        function makerDeployRun(version, mode, withModules, resultId) {{
+            const result = document.getElementById(resultId || 'maker-deploy-result');
+            result.innerHTML = '<p>Deploying Redis ' + version + ' to remote servers (' +
+                (mode === 'auto' ? 'a copy where the OS and CPU match, a compile where they differ' : 'copying the compiled binary') + ')...</p>';
+            return fetch('{APP_PREFIX}/maintain/copy-redis-binaries/?redis_version=' + encodeURIComponent(version) + '&mode=' + mode + '&with_modules=' + withModules)
                 .then(response => response.text())
                 .then(html => {{
-                    document.getElementById('maker-deploy-result').innerHTML = html;
+                    result.innerHTML = html;
+                    // The report carries data-failed="<number of failed servers>"; error blocks have no report
+                    return html.includes('class="operation-results"') && html.includes('data-failed="0"');
                 }})
                 .catch(error => {{
-                    document.getElementById('maker-deploy-result').innerHTML = 
-                        '<div class="status-box error"><p>Deploy error: ' + error.message + '</p></div>';
+                    result.innerHTML = '<div class="status-box error"><p>Deploy error: ' + error.message + '</p></div>';
+                    return false;
                 }});
+        }}
+
+        // "Deploy a compiled version": the existing binary is copied to the nodes as it is. It does not depend on
+        // the build options below: nothing is compiled. A server with another OS or CPU cannot use a copy;
+        // the report names it.
+        function makerDeployToRemote() {{
+            const version = document.getElementById('maker_deploy_version').value.trim();
+            const result = document.getElementById('maker-deploy-only-result');
+            if (!version || !/^\\d+\\.\\d+\\.\\d+$/.test(version)) {{
+                result.innerHTML = '<div class="status-box error"><p>Select a compiled version</p></div>';
+                return;
+            }}
+            makerDeployRun(version, 'copy', false, 'maker-deploy-only-result');
+        }}
+
+        // List the compiled versions in the "Deploy a compiled version" dropdown as soon as the page is ready
+        if (document.readyState === 'loading') {{
+            document.addEventListener('DOMContentLoaded', function() {{ loadCompiledVersions('maker_deploy_version'); }});
+        }} else {{
+            loadCompiledVersions('maker_deploy_version');
         }}
 
         // Generic confirmation modal
@@ -6439,14 +6814,14 @@ async def maker_create_cluster(
     replication_number: int = 1,
     skip_compile: bool = False,
     skip_start: bool = False,
-    compile_each_server: bool = True
+    with_modules: bool = False
 ):
     """
     Create the Redis cluster with specified Redis version.
     """
     try:
         from pareFuncWeb import create_cluster_wv
-        result = create_cluster_wv(replication_number, skip_compile, skip_start, redis_version, compile_each_server=compile_each_server)
+        result = create_cluster_wv(replication_number, skip_compile, skip_start, redis_version, with_modules=with_modules)
         return HTMLResponse(content=result)
     except Exception as e:
         import traceback

@@ -10,6 +10,10 @@ import socket
 from string import *
 from screenMenu import *
 import importlib
+import shutil
+import tempfile
+import contextlib
+import shlex
 
 
 def _collect_missing_tools(command_list):
@@ -24,115 +28,487 @@ def _collect_missing_tools(command_list):
     return missing
 
 
+def _toolNames(items):
+    """Names of the tools in a list of (name, detail) pairs."""
+    return [name for name, _ in items if name in ('rsync', 'make', 'tar', 'gcc', 'g++')]
+
+
 def check_redis_compile_requirements_local():
     """
-    Validate local Redis compile dependencies.
+    Validate that this server can compile Redis (core build tools, build directory).
+    Same probe as the module dependency check, so the install commands match the OS.
 
     Returns:
         dict: {
             'ok': bool,
-            'missing_required': list,
-            'missing_optional': list,
+            'missing_required': list of tool names,
+            'missing_optional': list of tool names,
             'message': str
         }
     """
-    required_tools = ['tar', 'make', 'gcc', 'g++']
-    optional_tools = ['rsync', 'tclsh']
-
-    missing_required = _collect_missing_tools(required_tools)
-    missing_optional = _collect_missing_tools(optional_tools)
-
-    if not missing_required:
-        msg = 'Redis compile prerequisite check passed on local server.'
-        if missing_optional:
-            msg += ' Optional tools missing: ' + ', '.join(missing_optional)
-        return {
-            'ok': True,
-            'missing_required': [],
-            'missing_optional': missing_optional,
-            'message': msg
-        }
-
-    install_hint = (
-        'Install missing packages first. On RHEL/CentOS/Alma/Rocky try: '
-        'sudo dnf install -y gcc gcc-c++ make tar rsync tcl'
-    )
-
+    result = check_redis_build_requirements(None, False)
+    optional = _toolNames(result['missing_optional'])
+    if not shutil.which('tclsh'):
+        optional.append('tclsh')          # only needed for 'make test'
     return {
-        'ok': False,
-        'missing_required': missing_required,
-        'missing_optional': missing_optional,
-        'message': (
-            'Missing required compile tools: ' + ', '.join(missing_required) + '. ' + install_hint
-        )
+        'ok': result['ok'],
+        'missing_required': [name for name, _ in result['missing_required']],
+        'missing_optional': optional,
+        'message': result['message'],
     }
 
 
 def check_redis_compile_requirements_remote(serverIP):
     """
-    Validate Redis compile dependencies on a remote server over SSH.
-
-    Returns:
-        dict: {
-            'ok': bool,
-            'missing_required': list,
-            'missing_optional': list,
-            'message': str
-        }
+    Validate that a remote server can compile Redis, over SSH (one connection).
+    Same return shape as check_redis_compile_requirements_local().
     """
     if is_local_server(serverIP):
         return check_redis_compile_requirements_local()
-
-    required_tools = ['tar', 'make', 'gcc', 'g++']
-    optional_tools = ['rsync', 'tclsh']
-    missing_required = []
-    missing_optional = []
-
-    for cmd in required_tools:
-        check_cmd = (
-            f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} '
-            f'-C "command -v {cmd} > /dev/null 2>&1"'
-        )
-        status, _ = subprocess.getstatusoutput(check_cmd)
-        if status != 0:
-            missing_required.append(cmd)
-
-    for cmd in optional_tools:
-        check_cmd = (
-            f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} '
-            f'-C "command -v {cmd} > /dev/null 2>&1"'
-        )
-        status, _ = subprocess.getstatusoutput(check_cmd)
-        if status != 0:
-            missing_optional.append(cmd)
-
-    if not missing_required:
-        msg = f'Compile prerequisite check passed on remote server {serverIP}.'
-        if missing_optional:
-            msg += ' Optional tools missing: ' + ', '.join(missing_optional)
-        return {
-            'ok': True,
-            'missing_required': [],
-            'missing_optional': missing_optional,
-            'message': msg
-        }
-
-    install_hint = (
-        'Install missing packages first. Example for RHEL family: '
-        'sudo dnf install -y gcc gcc-c++ make tar rsync tcl'
-    )
-
+    result = check_redis_build_requirements(serverIP, False)
     return {
-        'ok': False,
-        'missing_required': missing_required,
-        'missing_optional': missing_optional,
-        'message': (
-            f'Missing required compile tools on {serverIP}: '
-            + ', '.join(missing_required)
-            + '. '
-            + install_hint
-        )
+        'ok': result['ok'],
+        'missing_required': [name for name, _ in result['missing_required']],
+        'missing_optional': _toolNames(result['missing_optional']),
+        'message': result['message'],
     }
+
+
+# ---------------------------------------------------------------------------
+# Redis 8.x bundled modules (JSON, Search, Bloom, TimeSeries) build support.
+# Requirements are documented in docs/redis-modules-build-requirements.md;
+# keep the constants below in sync with that file.
+# ---------------------------------------------------------------------------
+REDIS_MODULES_MIN_MAJOR = 8          # first Redis major version that bundles modules
+REDIS_MODULES_GCC_MIN = '10'
+REDIS_MODULES_CMAKE_MIN = '3.25'
+REDIS_MODULES_CMAKE_MAX = '3.31.6'   # CMake 4.x breaks the module builds
+REDIS_MODULES_LLVM_MAJOR = '21'      # must match the LLVM used by Rust 1.94
+REDIS_MODULES_LLVM_FULL = '21.1.8'   # exact package version: plain 'dnf install clang' now pulls a newer LLVM
+REDIS_MODULES_MIN_FREE_GB = 8
+REDIS_CORE_MIN_FREE_GB = 2           # a build without modules
+REDIS_MODULES_DOC = 'docs/redis-modules-build-requirements.md'
+# Tool locations that are not on a service account's default PATH.
+REDIS_MODULES_EXTRA_PATH = ('/opt/rh/gcc-toolset-13/root/usr/bin:/usr/local/llvm/bin:/usr/lib/llvm-'
+                            + REDIS_MODULES_LLVM_MAJOR + '/bin:$HOME/.local/bin:$HOME/.cargo/bin')
+
+# One probe per server, run locally or over SSH (`sh -s`). Output lines:
+#   OS|<id>|<id_like>|<pretty name>   MISSING|<name>|<detail>   OPTIONAL|<name>|<detail>
+# Core tier (always): the tools every Redis build needs and a usable build directory.
+# Modules tier (@MODULES_PART@ is filled in only when modules are wanted): Redis 8 module toolchain.
+_REDIS_BUILD_PROBE = r'''
+@PATH_LINE@
+ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]; }
+miss() { echo "MISSING|$1|$2"; }
+opt() { echo "OPTIONAL|$1|$2"; }
+case "$(uname -s)" in
+  Linux)  ( . /etc/os-release 2>/dev/null; echo "OS|${ID:-unknown}|${ID_LIKE:-}|${PRETTY_NAME:-}" ) ;;
+  Darwin) echo "OS|darwin||macOS" ;;
+esac
+for c in make tar gcc g++; do
+  command -v "$c" >/dev/null 2>&1 || miss "$c" "not found"
+done
+command -v rsync >/dev/null 2>&1 || opt rsync "not found (needed to copy binaries between servers)"
+d=@DIR@
+p="$d"
+while [ ! -d "$p" ] && [ "$p" != "/" ] && [ "$p" != "." ]; do p=$(dirname "$p"); done
+[ -w "$p" ] || miss base-dir "no write access to $p (the build directory is $d)"
+free=$(df -Pk "$p" 2>/dev/null | awk 'NR==2{print int($4/1048576)}')
+if [ -n "$free" ] && [ "$free" -lt @MIN_GB@ ]; then
+  opt disk "only ${free} GB free in $p, the build needs about @MIN_GB@ GB"
+fi
+@MODULES_PART@
+exit 0
+'''
+
+# Copy tier: a server that only RECEIVES the compiled binary needs rsync and a writable directory, no compiler.
+_REDIS_COPY_PROBE = r'''
+PATH="/usr/local/bin:$PATH"
+miss() { echo "MISSING|$1|$2"; }
+opt() { echo "OPTIONAL|$1|$2"; }
+case "$(uname -s)" in
+  Linux)  ( . /etc/os-release 2>/dev/null; echo "OS|${ID:-unknown}|${ID_LIKE:-}|${PRETTY_NAME:-}" ) ;;
+  Darwin) echo "OS|darwin||macOS" ;;
+esac
+command -v rsync >/dev/null 2>&1 || miss rsync "not found (needed to receive the compiled binary)"
+d=@DIR@
+p="$d"
+while [ ! -d "$p" ] && [ "$p" != "/" ] && [ "$p" != "." ]; do p=$(dirname "$p"); done
+[ -w "$p" ] || miss base-dir "no write access to $p (the binary directory is $d)"
+free=$(df -Pk "$p" 2>/dev/null | awk 'NR==2{print int($4/1048576)}')
+if [ -n "$free" ] && [ "$free" -lt 1 ]; then
+  opt disk "only ${free} GB free in $p"
+fi
+exit 0
+'''
+
+_REDIS_MODULES_PROBE_PART = r'''
+[ "$(uname -s)" = Linux ] || { opt os "module dependency check supports Linux only; skipped"; exit 0; }
+for c in git python3 autoconf aclocal libtoolize; do
+  command -v "$c" >/dev/null 2>&1 || miss "$c" "not found"
+done
+if command -v gcc >/dev/null 2>&1; then
+  v=$(gcc -dumpversion 2>/dev/null)
+  ver_ge "$v" @GCC_MIN@ || miss gcc "found $v, need >= @GCC_MIN@"
+fi
+if command -v cmake >/dev/null 2>&1; then
+  v=$(cmake --version 2>/dev/null | awk 'NR==1{print $3}')
+  { ver_ge "$v" @CMAKE_MIN@ && ver_ge @CMAKE_MAX@ "$v"; } || miss cmake "found $v, need @CMAKE_MIN@ - @CMAKE_MAX@"
+else
+  miss cmake "not found"
+fi
+command -v cargo >/dev/null 2>&1 || miss cargo "not found"
+command -v rustup >/dev/null 2>&1 || opt rustup "not found (needed to fetch the pinned Rust versions)"
+if command -v clang >/dev/null 2>&1; then
+  v=$(clang --version 2>/dev/null | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+  [ "$v" = "@LLVM@" ] || miss clang "found ${v:-unknown}, need @LLVM@.x (must match Rust's LLVM)"
+else
+  miss clang "not found"
+fi
+command -v ld.lld >/dev/null 2>&1 || command -v lld >/dev/null 2>&1 || miss lld "not found"
+[ -f /usr/include/openssl/ssl.h ] || miss openssl-devel "OpenSSL headers not found"
+curl -s -I -m 5 https://static.rust-lang.org >/dev/null 2>&1 || opt network "static.rust-lang.org not reachable (rustup/cargo need internet during the build)"
+'''
+
+_RUSTUP_CMD = 'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
+_LLVM_RHEL = ' '.join(p + '-' + REDIS_MODULES_LLVM_FULL for p in ('clang', 'lld', 'llvm'))
+_LLVM_DEBIAN = ' '.join(p + '-' + REDIS_MODULES_LLVM_MAJOR for p in ('clang', 'lld', 'llvm'))
+
+
+def _hint(rhel, debian, darwin=None):
+    hints = {'rhel': rhel, 'debian': debian}
+    if darwin:
+        hints['darwin'] = darwin
+    return hints
+
+
+# Core tier (every Redis build): what to install for each missing tool
+_XCODE_CLT = [('cmd', 'xcode-select --install')]
+_REDIS_CORE_HINTS = {
+    'gcc': _hint([('pkg', 'gcc')], [('pkg', 'build-essential')], _XCODE_CLT),
+    'g++': _hint([('pkg', 'gcc-c++')], [('pkg', 'build-essential')], _XCODE_CLT),
+    'make': _hint([('pkg', 'make')], [('pkg', 'build-essential')], _XCODE_CLT),
+    'tar': _hint([('pkg', 'tar')], [('pkg', 'tar')], _XCODE_CLT),
+    'rsync': _hint([('pkg', 'rsync')], [('pkg', 'rsync')], [('cmd', 'brew install rsync')]),
+}
+
+
+def _installHints(name, family, withModules):
+    """Install steps for one missing dependency: the module toolchain's own advice wins when modules are built."""
+    if withModules and name in _REDIS_MODULES_HINTS:
+        return _REDIS_MODULES_HINTS[name].get(family, [])
+    return _REDIS_CORE_HINTS.get(name, {}).get(family, [])
+
+
+_GCC_HINT = _hint([('pkg', 'gcc-toolset-13-gcc gcc-toolset-13-gcc-c++ gcc-toolset-13-libatomic-devel')],
+                  [('pkg', 'build-essential')])
+_AUTOTOOLS_HINT = _hint([('pkg', 'autoconf automake libtool')], [('pkg', 'autoconf automake libtool')])
+_LLVM_HINT = _hint([('pkg', _LLVM_RHEL)], [('pkg', _LLVM_DEBIAN)])
+_RUSTUP_HINT = _hint([('cmd', _RUSTUP_CMD)], [('cmd', _RUSTUP_CMD)])
+
+# dependency id -> {OS family: [('pkg', 'package names') | ('cmd', 'shell command'), ...]}
+# 'rhel' = dnf based (RHEL, Rocky, Alma, Fedora), 'debian' = apt based (Debian, Ubuntu).
+_REDIS_MODULES_HINTS = {
+    'gcc': _GCC_HINT,
+    'g++': _GCC_HINT,
+    'make': _hint([('pkg', 'make')], [('pkg', 'build-essential')]),
+    'git': _hint([('pkg', 'git')], [('pkg', 'git')]),
+    'tar': _hint([('pkg', 'tar')], [('pkg', 'tar')]),
+    'python3': _hint([('pkg', 'python3.11 python3.11-pip python3.11-devel')], [('pkg', 'python3')]),
+    'autoconf': _AUTOTOOLS_HINT,
+    'aclocal': _AUTOTOOLS_HINT,
+    'libtoolize': _AUTOTOOLS_HINT,
+    'clang': _LLVM_HINT,
+    'lld': _LLVM_HINT,
+    'openssl-devel': _hint([('pkg', 'openssl-devel')], [('pkg', 'libssl-dev')]),
+    # distro cmake is too new (CMake 4.x) or too old; pip/pipx gives the supported version
+    'cmake': _hint([('cmd', "python3.11 -m pip install 'cmake==" + REDIS_MODULES_CMAKE_MAX + "'")],
+                   [('pkg', 'pipx'), ('cmd', "pipx install 'cmake==" + REDIS_MODULES_CMAKE_MAX + "'")]),
+    'cargo': _RUSTUP_HINT,
+    'rustup': _RUSTUP_HINT,
+}
+
+
+def _osFamily(osId, osLike):
+    """'darwin' for macOS, 'debian' for Debian/Ubuntu and derivatives, otherwise 'rhel' (dnf based)."""
+    ids = (osId + ' ' + osLike).lower().split()
+    if 'darwin' in ids:
+        return 'darwin'
+    return 'debian' if ('debian' in ids or 'ubuntu' in ids) else 'rhel'
+
+
+def redis_version_supports_modules(version):
+    """True when the Redis version (e.g. '8.12.2') bundles modules (8.0 and newer)."""
+    try:
+        return int(str(version).strip().split('.')[0]) >= REDIS_MODULES_MIN_MAJOR
+    except (ValueError, IndexError):
+        return False
+
+
+def _redis_build_probe_script(targetDir, withModules, purpose='build'):
+    """
+    Shell script for the probe. purpose 'build': core tier always, module tier when withModules.
+    purpose 'copy': only what a server needs to receive a compiled binary.
+    """
+    import shlex
+    if purpose == 'copy':
+        return _REDIS_COPY_PROBE.replace('@DIR@', shlex.quote(targetDir))
+    if withModules:
+        pathLine = 'PATH="' + REDIS_MODULES_EXTRA_PATH + ':/usr/local/bin:$PATH"'
+        modulesPart = _REDIS_MODULES_PROBE_PART
+        minGb = REDIS_MODULES_MIN_FREE_GB
+    else:
+        pathLine = 'PATH="/usr/local/bin:$PATH"'
+        modulesPart = ''
+        minGb = REDIS_CORE_MIN_FREE_GB
+    return (_REDIS_BUILD_PROBE
+            .replace('@MODULES_PART@', modulesPart)
+            .replace('@PATH_LINE@', pathLine)
+            .replace('@GCC_MIN@', REDIS_MODULES_GCC_MIN)
+            .replace('@CMAKE_MIN@', REDIS_MODULES_CMAKE_MIN)
+            .replace('@CMAKE_MAX@', REDIS_MODULES_CMAKE_MAX)
+            .replace('@LLVM@', REDIS_MODULES_LLVM_MAJOR)
+            .replace('@MIN_GB@', str(minGb))
+            .replace('@DIR@', shlex.quote(targetDir)))
+
+
+def check_redis_build_requirements(serverIP=None, withModules=False, purpose='build'):
+    """
+    Check what is needed to compile Redis on this server (serverIP None or a local address) or on a
+    remote one (over SSH as pareOSUser). Nothing is installed.
+      core tier (always):  make, tar, gcc, g++, a writable build directory with room to build
+      modules tier (withModules): cmake, Rust, clang 21, autotools, ... for the Redis 8 modules
+    purpose='copy' checks a server that only receives the compiled binary: rsync and a writable directory.
+
+    Returns:
+        dict: {
+            'ok': bool,                    # False when a required dependency is missing
+            'missing_required': [(id, detail), ...],
+            'missing_optional': [(id, detail), ...],
+            'family': 'rhel' | 'debian' | 'darwin',
+            'message': str                 # human readable report incl. OS-specific install commands
+        }
+    """
+    isLocal = serverIP is None or is_local_server(serverIP)
+    where = 'local server' if isLocal else serverIP
+    what = ('receive the compiled Redis' if purpose == 'copy'
+            else 'build Redis with modules' if withModules else 'build Redis')
+    # Builds happen under redisBinaryBase (temporary build area), on this server and on remote servers.
+    script = _redis_build_probe_script(redisBinaryBase, withModules, purpose)
+    cmd = ['sh', '-s'] if isLocal else [
+        'ssh', '-q', '-o', 'StrictHostKeyChecking no', '-o', 'ConnectTimeout=8', '-o', 'BatchMode=yes',
+        f'{pareOSUser}@{serverIP}', 'sh', '-s']
+    try:
+        proc = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=90)
+    except Exception as e:
+        return {'ok': False, 'missing_required': [('check', str(e))], 'missing_optional': [], 'family': 'rhel',
+                'message': f'Could not check the build dependencies on {where}: {e}'}
+    if proc.returncode != 0:
+        if proc.returncode == 255 and not isLocal:
+            reason = (f'SSH connection to {pareOSUser}@{serverIP} failed (server unreachable, or the SSH key '
+                      'is not authorized). The dependencies cannot be verified.')
+        else:
+            reason = proc.stderr.strip() or f'exit {proc.returncode}'
+        return {'ok': False, 'missing_required': [('check', reason)], 'missing_optional': [], 'family': 'rhel',
+                'message': f'Could not check the build dependencies on {where}: {reason}'}
+
+    missing, optional = [], []
+    osId, osLike, osName = '', '', ''
+    for line in proc.stdout.splitlines():
+        if line.startswith('OS|'):
+            fields = (line.split('|') + ['', '', '', ''])[1:4]
+            osId, osLike, osName = fields[0], fields[1], fields[2]
+            continue
+        parts = line.split('|', 2)
+        if len(parts) != 3:
+            continue
+        (missing if parts[0] == 'MISSING' else optional).append((parts[1], parts[2]))
+    family = _osFamily(osId, osLike)
+
+    if not missing:
+        msg = (f'Ready to receive the compiled binary on {where}.' if purpose == 'copy'
+               else f'Build dependencies are present on {where}.')
+        for name, detail in optional:
+            msg += f'\n   warning: {name}: {detail}'
+        return {'ok': True, 'missing_required': [], 'missing_optional': optional, 'family': family, 'message': msg}
+
+    lines = [f'Missing dependencies to {what} on {where}:']
+    for name, detail in missing:
+        lines.append(f'   - {name}: {detail}')
+    for name, detail in optional:
+        lines.append(f'   warning: {name}: {detail}')
+    pkgs, cmds = [], []
+    needed = [name for name, _ in missing + [o for o in optional if o[0] in ('rustup', 'rsync')]]
+    for name in needed:
+        for kind, text in _installHints(name, family, withModules):
+            if kind == 'pkg':
+                for pkg in text.split():
+                    if pkg not in pkgs:
+                        pkgs.append(pkg)
+            elif text not in cmds:
+                cmds.append(text)
+    if pkgs or cmds:
+        if family == 'debian':
+            lines.append(f'   Install on {osName or "Debian/Ubuntu"} (as root / sudo):')
+            if pkgs:
+                lines.append('     apt install -y ' + ' '.join(pkgs))
+        elif family == 'darwin':
+            lines.append('   Install (macOS):')
+        else:
+            lines.append('   Install (as root / sudo; RHEL 8 needs the CodeReady Builder repo enabled):')
+            if pkgs:
+                lines.append('     dnf install -y ' + ' '.join(pkgs))
+        for c in cmds:
+            lines.append('     ' + c)
+        if withModules and family == 'debian' and ('clang' in needed or 'cmake' in needed):
+            lines.append(f'   (paredicma puts /usr/lib/llvm-{REDIS_MODULES_LLVM_MAJOR}/bin and ~/.local/bin first on PATH when it builds)')
+    if any(name == 'base-dir' for name, _ in missing):
+        lines.append(f'   Make the build directory writable for {pareOSUser}, or change redisBinaryBase in pareConfig.py.')
+    if withModules:
+        lines.append(f'   Details: {REDIS_MODULES_DOC}')
+    return {'ok': False, 'missing_required': missing, 'missing_optional': optional, 'family': family,
+            'message': '\n'.join(lines)}
+
+
+def check_redis_module_requirements(serverIP=None):
+    """Build dependencies including the module toolchain (see check_redis_build_requirements)."""
+    return check_redis_build_requirements(serverIP, True)
+
+
+def selectRedisModuleBuild(redisVersionStr, serverList=None):
+    """
+    Interactive pre-flight before compiling. For Redis 8.0+ it first asks whether modules are wanted.
+    Then it verifies the dependencies on this machine (it compiles) and on every remote server in
+    serverList: a server with the same OS and CPU only needs to receive a copy (rsync), a server that
+    differs compiles Redis itself and needs the build tools. The user can install anything missing
+    BEFORE compiling.
+
+    Returns (proceed, withModules):
+        (True, None)   version has no bundled modules, build as before
+        (True, False)  build Redis core only
+        (True, True)   build with modules
+        (False, None)  user cancelled
+    """
+    withModules = None
+    if redis_version_supports_modules(redisVersionStr):
+        print(bcolors.BOLD + f'\n Redis {redisVersionStr} bundles optional modules '
+              '(JSON, Search, Bloom, TimeSeries, vector sets).' + bcolors.ENDC)
+        print(' Building them needs extra tools (cmake, Rust, clang 21, gcc 10+, ...) and internet access.')
+        while True:
+            answer = input(bcolors.BOLD + ' Build Redis WITH modules? (yes/no) [no]: ' + bcolors.ENDC).strip().lower()
+            if answer in ('', 'n', 'no'):
+                logWrite(pareLogFile, bcolors.WARNING + ' :: Modules not selected, building Redis core only.' + bcolors.ENDC)
+                withModules = False
+                break
+            if answer in ('y', 'yes'):
+                withModules = True
+                break
+            print(bcolors.FAIL + ' !!! Please answer yes or no.' + bcolors.ENDC)
+
+    while True:
+        # decided again on every pass: a server may have come back, or been fixed
+        local, plan = redisDistributionPlan(serverList)
+        targets = [(None, 'build')]
+        for item in plan:
+            if item['action'] == 'unreachable':
+                logWrite(pareLogFile, bcolors.WARNING + f" :: {item['server']} cannot be reached over SSH: it will be skipped." + bcolors.ENDC)
+            elif item['action'] == 'copy':
+                logWrite(pareLogFile, bcolors.OKGREEN + f" :: {item['server']} ({item['platform']}) gets a copy of the build from this server." + bcolors.ENDC)
+                targets.append((item['server'], 'copy'))
+            else:
+                logWrite(pareLogFile, bcolors.OKGREEN + f" :: {item['server']} ({item['platform']}) differs from this server ({local}): it compiles Redis itself." + bcolors.ENDC)
+                targets.append((item['server'], 'build'))
+        allOk = True
+        for target, purpose in targets:
+            result = check_redis_build_requirements(target, bool(withModules) and purpose == 'build', purpose)
+            if result['ok']:
+                logWrite(pareLogFile, bcolors.OKGREEN + ' :: ' + result['message'] + bcolors.ENDC)
+            else:
+                allOk = False
+                logWrite(pareLogFile, bcolors.FAIL + ' :: ' + result['message'] + bcolors.ENDC)
+        if allOk:
+            return True, withModules
+        if withModules:
+            prompt = ('\n Install the missing dependencies, then choose:\n'
+                      '   (r) re-check   (n) build WITHOUT modules   (c) cancel   [r]: ')
+        else:
+            prompt = ('\n Install the missing dependencies, then choose:\n'
+                      '   (r) re-check   (c) cancel   [r]: ')
+        choice = input(bcolors.BOLD + prompt + bcolors.ENDC).strip().lower()
+        if withModules and choice in ('n', 'no'):
+            logWrite(pareLogFile, bcolors.WARNING + ' :: Building Redis core only (without modules).' + bcolors.ENDC)
+            withModules = False
+            continue            # the core tools still have to be there: check again
+        if choice in ('c', 'cancel'):
+            logWrite(pareLogFile, bcolors.WARNING + ' :: Cancelled by user.' + bcolors.ENDC)
+            return False, None
+        # anything else (including empty / r): check again
+
+
+def redisMakeCommand(withModules, remote=False):
+    """
+    Shell command that builds Redis inside the extracted source directory.
+    withModules None  -> plain 'make' (previous behaviour)
+                True  -> core + all modules
+                False -> core only (8.x tarballs; falls back to 'make' if the
+                         tarball has no scripts/build.sh)
+    remote=True escapes $ because the command is embedded in a double-quoted ssh string.
+    """
+    if withModules is None:
+        return 'make'
+    if withModules is False:
+        return 'if [ -f scripts/build.sh ]; then make build core; else make; fi'
+    cmd = ('export PATH=' + REDIS_MODULES_EXTRA_PATH + ':$PATH; '
+           'make -j$(getconf _NPROCESSORS_ONLN) all')
+    return cmd.replace('$', '\\$') if remote else cmd
+
+
+def redisBuildSucceeded(output, withModules):
+    """Decide from make output whether the build worked (module failures are not fatal to make's hint line)."""
+    if 'make test' not in output and 'Hint: It' not in output:
+        return False
+    if withModules:
+        return 'module failure' not in output and 'FAILED (continuing' not in output
+    return True
+
+
+def serverPlatform(serverIP=None):
+    """
+    '<OS> <CPU>' as printed by `uname -sm` (e.g. 'Linux x86_64', 'Darwin arm64') for this server
+    (serverIP None or a local address) or for a remote server over SSH. None when it cannot be read.
+    A compiled Redis only runs on a server with the same value, so it decides whether a binary can be
+    copied or has to be compiled there.
+    """
+    if serverIP is None or is_local_server(serverIP):
+        status, out = subprocess.getstatusoutput('uname -sm')
+    else:
+        status, out = subprocess.getstatusoutput(
+            f'ssh -q -o BatchMode=yes -o ConnectTimeout=8 -o "StrictHostKeyChecking no" '
+            f'{pareOSUser}@{serverIP} "uname -sm"')
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    return lines[-1] if status == 0 and lines else None
+
+
+def redisDistributionPlan(serverList):
+    """
+    Decide what happens on every remote server. A binary compiled here runs on a server with the same
+    OS and CPU, so such a server just gets a copy; only a server that differs compiles Redis itself.
+
+    Returns (localPlatform, [{'server', 'platform', 'action'}, ...]) with action
+        'copy'         same OS and CPU as this server: receives the compiled binary (rsync)
+        'compile'      different OS or CPU: compiles Redis on its own
+        'unreachable'  SSH does not answer: nothing can be done there now
+    """
+    local = serverPlatform(None)
+    plan = []
+    for ip in sorted({s for s in (serverList or []) if not is_local_server(s)}):
+        platform = serverPlatform(ip)
+        if platform is None:
+            action = 'unreachable'
+        else:
+            action = 'copy' if platform == local else 'compile'
+        plan.append({'server': ip, 'platform': platform, 'action': action})
+    return local, plan
 
 
 def is_local_server(serverIP):
@@ -1842,92 +2218,170 @@ def logWrite(logfile, message):
 if 'pareLogFile' not in globals():
     pareLogFile = "/tmp/paredicma.log"
 
-def redisBinaryCopier(myServerIP, myRedisVersion):
-    if is_local_server(myServerIP):
-        # Check if the directory exists locally
-        if not makeDir(redisBinaryDir):
-            return False
+# ---------------------------------------------------------------------------
+# Redis tarballs and build trees live under redisBinaryBase, never in the working directory:
+#   <redisBinaryBase>tarballs/        downloaded or uploaded redis-X.Y.Z.tar.gz files
+#   <redisBinaryBase>.build/build-*   temporary build area, removed after every build (success or not)
+#   <redisBinaryBase>redis-X.Y.Z/     the finished build: a COPY of the build tree. rsync skips files
+#                                     that are already identical, so repeating a build is cheap.
+# ---------------------------------------------------------------------------
+def redisTarballDir():
+    """Where downloaded and uploaded Redis tarballs are kept."""
+    return redisBinaryBase + 'tarballs/'
 
-        cmdStatus, cmdResponse = subprocess.getstatusoutput(
-            f'cp -pr redis-{myRedisVersion}/* {redisBinaryDir}'
-        )
+
+def findRedisTarball(name):
+    """
+    Full path of a Redis tarball, or None. Looks in the tarball directory first, then in the working
+    directory (tarballs that were placed there by hand keep working). `name` may also be a path.
+    """
+    base = os.path.basename(str(name))
+    for candidate in (os.path.join(redisTarballDir(), base), str(name), base):
+        if candidate and os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    return None
+
+
+def redisBuiltTree(version):
+    """Directory of the finished build of a Redis version (with trailing slash)."""
+    return redisBinaryBase + 'redis-' + version + '/'
+
+
+def redisBuiltWithModules(version):
+    """True when the finished build of this version contains compiled module libraries."""
+    import glob
+    return bool(glob.glob(redisBuiltTree(version) + 'modules/*/*.so'))
+
+
+@contextlib.contextmanager
+def redisBuildArea():
+    """Temporary build directory inside redisBinaryBase. It is removed afterwards, whatever happens."""
+    root = redisBinaryBase + '.build/'
+    os.makedirs(root, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix='build-', dir=root)
+    try:
+        yield stage
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        try:
+            os.rmdir(root)      # only succeeds when no other build is running
+        except OSError:
+            pass
+
+
+def _syncDir(src, dest, delete=False):
+    """Copy the contents of directory src (trailing slash) into dest. rsync skips identical files."""
+    if shutil.which('rsync'):
+        cmd = 'rsync -a ' + ('--delete ' if delete else '') + shlex.quote(src) + ' ' + shlex.quote(dest)
+    else:
+        cmd = 'cp -pR ' + shlex.quote(src.rstrip('/') + '/.') + ' ' + shlex.quote(dest)
+    return subprocess.getstatusoutput(cmd)
+
+
+def buildAndPublishRedis(tarPath, version, withModules=None, afterBuild=None):
+    """
+    Extract tarPath in a temporary build area, build Redis there and copy the finished tree to
+    redisBinaryBase/redis-<version>/. The working directory is never touched.
+    afterBuild(treeDir) may run extra steps (e.g. 'make test'); returning False stops before the copy.
+
+    Returns {'ok': bool, 'step': 'extract'|'compile'|'test'|'copy'|'done', 'message': str,
+             'output': str, 'target': str}
+    """
+    target = redisBuiltTree(version)
+    with redisBuildArea() as stage:
+        extractStatus, extractOutput = subprocess.getstatusoutput(
+            'tar -xzf ' + shlex.quote(tarPath) + ' -C ' + shlex.quote(stage))
+        tree = os.path.join(stage, 'redis-' + version)
+        if extractStatus != 0 or not os.path.isdir(tree):
+            reason = extractOutput if extractStatus != 0 else f'the package does not contain a redis-{version} folder'
+            return {'ok': False, 'step': 'extract', 'message': f'Failed to extract {os.path.basename(tarPath)}: {reason}',
+                    'output': extractOutput, 'target': target}
+
+        buildStatus, buildOutput = subprocess.getstatusoutput(
+            'cd ' + shlex.quote(tree) + ' && ' + redisMakeCommand(withModules))
+        if buildStatus != 0 or not redisBuildSucceeded(buildOutput, withModules):
+            return {'ok': False, 'step': 'compile', 'message': 'Compilation failed',
+                    'output': buildOutput, 'target': target}
+
+        if afterBuild is not None and not afterBuild(tree):
+            return {'ok': False, 'step': 'test', 'message': 'Stopped after the build (tests were not accepted)',
+                    'output': buildOutput, 'target': target}
+
+        os.makedirs(target, exist_ok=True)
+        copyStatus, copyOutput = _syncDir(tree + '/', target, delete=True)
+        if copyStatus != 0:
+            return {'ok': False, 'step': 'copy', 'message': f'Compiled, but copying to {target} failed: {copyOutput}',
+                    'output': copyOutput, 'target': target}
+    return {'ok': True, 'step': 'done', 'message': f'Redis {version} compiled and copied to {target}',
+            'output': buildOutput, 'target': target}
+
+
+def _copyBuiltTree(myServerIP, myRedisVersion, destDir):
+    """Copy the finished build redisBinaryBase/redis-X/ to destDir on this or a remote server."""
+    source = redisBuiltTree(myRedisVersion)
+    if not os.path.isfile(source + 'src/redis-server'):
+        logWrite(pareLogFile,
+                 bcolors.FAIL + f' !!! Redis {myRedisVersion} is not compiled yet (no {source}src/redis-server) !!!' + bcolors.ENDC)
+        return False
+    if is_local_server(myServerIP):
+        if os.path.abspath(source) == os.path.abspath(destDir):
+            logWrite(pareLogFile,
+                     bcolors.OKGREEN + f':: {myServerIP} :: OK -> redis binary is already in {destDir}' + bcolors.ENDC)
+            return True
+        if not makeDir(destDir):
+            logWrite(pareLogFile,
+                     bcolors.FAIL + ' !!! A problem occurred while creating local binary directory !!!' + bcolors.ENDC)
+            return False
+        cmdStatus, cmdResponse = _syncDir(source, destDir)
         if cmdStatus == 0:
             logWrite(pareLogFile,
                      bcolors.OKGREEN + f':: {myServerIP} :: OK -> redis binary was copied.' + bcolors.ENDC)
             return True
-        else:
-            logWrite(pareLogFile,
-                     bcolors.FAIL + ' !!! A problem occurred while copying binary files locally !!!' + bcolors.ENDC)
-            return False
-    else:
-        # Check if the directory exists remotely
-        if not makeRemoteDir(redisBinaryDir, myServerIP):
-            return False
+        logWrite(pareLogFile,
+                 bcolors.FAIL + ' !!! A problem occurred while copying binary files locally !!!' + bcolors.ENDC)
+        return False
+    if not makeRemoteDir(destDir, myServerIP):
+        logWrite(pareLogFile,
+                 bcolors.FAIL + ' !!! A problem occurred while creating remote binary directory !!!' + bcolors.ENDC)
+        return False
+    cmdStatus, cmdResponse = subprocess.getstatusoutput(
+        f'rsync -aqz {shlex.quote(source)} {pareOSUser}@{myServerIP}:{destDir}')
+    if cmdStatus == 0:
+        logWrite(pareLogFile,
+                 bcolors.OKGREEN + f':: {myServerIP} :: OK -> redis binary was copied via rsync.' + bcolors.ENDC)
+        return True
+    logWrite(pareLogFile,
+             bcolors.FAIL + ' !!! A problem occurred while copying binary files remotely using rsync !!!' + bcolors.ENDC)
+    return False
 
-        # Replace scp with rsync for remote copying
-        cmdStatus, cmdResponse = subprocess.getstatusoutput(
-            f'rsync -aqz redis-{myRedisVersion}/ {pareOSUser}@{myServerIP}:{redisBinaryDir}'
-        )
-        if cmdStatus == 0:
-            logWrite(pareLogFile,
-                     bcolors.OKGREEN + f':: {myServerIP} :: OK -> redis binary was copied via rsync.' + bcolors.ENDC)
-            return True
-        else:
-            logWrite(pareLogFile,
-                     bcolors.FAIL + ' !!! A problem occurred while copying binary files remotely using rsync !!!' + bcolors.ENDC)
-            return False
+
+def redisBinaryCopier(myServerIP, myRedisVersion):
+    return _copyBuiltTree(myServerIP, myRedisVersion, redisBinaryDir)
 
 
 def redisNewBinaryCopier(myServerIP, myRedisVersion):
     global redisBinaryDir
     global redisVersion
     redisBinaryDir = redisBinaryDir.replace('redis-' + redisVersion, 'redis-' + myRedisVersion)
-
-    if is_local_server(myServerIP):
-        # Check if the directory exists locally
-        if not makeDir(redisBinaryDir):
-            logWrite(pareLogFile,
-                     bcolors.FAIL + ' !!! A problem occurred while creating local binary directory !!!' + bcolors.ENDC)
-            return False
-
-        # Replace cp with rsync for local copying to prevent failures with busy files
-        cmdStatus = os.system('rsync -a redis-' + myRedisVersion + '/ ' + redisBinaryDir + ' > /dev/null')
-
-        if cmdStatus == 0:
-            logWrite(pareLogFile,
-                     bcolors.OKGREEN + ':: ' + myServerIP + ' :: OK -> redis binary was copied.' + bcolors.ENDC)
-            return True
-
-        else:
-            logWrite(pareLogFile,
-                     bcolors.FAIL + ' !!! A problem occurred while copying binary files !!!' + bcolors.ENDC)
-            return False
-    else:
-        # Check if the directory exists remotely
-        if not makeRemoteDir(redisBinaryDir, myServerIP):
-            logWrite(pareLogFile,
-                     bcolors.FAIL + ' !!! A problem occurred while creating remote binary directory !!!' + bcolors.ENDC)
-            return False
-
-        # Replace scp with rsync
-        cmdStatus = os.system(
-            'rsync -aqz redis-' + myRedisVersion + '/ ' + pareOSUser + '@' + myServerIP + ':' + redisBinaryDir)
-        if cmdStatus == 0:
-            logWrite(pareLogFile,
-                     bcolors.OKGREEN + ':: ' + myServerIP + ' :: OK -> redis binary was copied.' + bcolors.ENDC)
-
-            return True
-        else:
-            logWrite(pareLogFile,
-                     bcolors.FAIL + ' !!! A problem occurred while copying binary files using rsync !!!' + bcolors.ENDC)
-            return False
+    return _copyBuiltTree(myServerIP, myRedisVersion, redisBinaryDir)
 
 
-def compileRedis(redisTarFileName, redisCurrentVersion):
+def compileRedis(redisTarFileName, redisCurrentVersion, withModules=None):
+    """
+    Builds Redis from a tarball and copies the result to redisBinaryBase/redis-<version>/.
+    withModules: None = plain make (legacy), False = core only, True = core + modules.
+    The working directory is not used: see redisBuildArea().
+    """
     prereq = check_redis_compile_requirements_local()
     if not prereq['ok']:
         logWrite(pareLogFile, bcolors.FAIL + ' :: ' + prereq['message'] + bcolors.ENDC)
         return False
+
+    if withModules:
+        modPrereq = check_redis_module_requirements()
+        if not modPrereq['ok']:
+            logWrite(pareLogFile, bcolors.FAIL + ' :: ' + modPrereq['message'] + bcolors.ENDC)
+            return False
 
     if prereq['missing_optional']:
         logWrite(
@@ -1935,53 +2389,56 @@ def compileRedis(redisTarFileName, redisCurrentVersion):
             bcolors.WARNING + ' :: Optional compile tools missing: ' + ', '.join(prereq['missing_optional']) + bcolors.ENDC
         )
 
-    compileStatus = False
-    isExtract, comResponse = subprocess.getstatusoutput('tar -xvf ' + redisTarFileName)
-    if isExtract == 0:
+    tarPath = findRedisTarball(redisTarFileName)
+    if not tarPath:
         logWrite(pareLogFile,
-                 bcolors.OKGREEN + ' ::' + redisTarFileName + ' was extracted.\nplease wait, the process (compile '
-                                                              'Redis - make) continue...' + bcolors.ENDC)
-        os.system('cd redis-' + redisCurrentVersion)
-        compileResponse = subprocess.getoutput('cd redis-' + redisCurrentVersion + ';make')
-        # os.system('pwd')
-        if compileResponse.find('make test') != -1:
-            logWrite(pareLogFile, bcolors.OKGREEN + ' :: OK ->  redis was compiled.' + bcolors.ENDC)
-            doMakeTest = input(bcolors.BOLD + '\n Do you want to "make test" Press (yes/no): ' + bcolors.ENDC)
-            doMakeTest = doMakeTest.lower()
-            if doMakeTest == 'yes':
-                logWrite(pareLogFile,
-                         bcolors.WARNING + 'please wait, the process (compile test - make test ) continue...' + bcolors.ENDC)
-                compileResponseTest = subprocess.getoutput('cd redis-' + redisCurrentVersion + ';make test')
-                if compileResponseTest.find('All tests passed') != -1:
-                    # print ("step 3")
-                    logWrite(pareLogFile, bcolors.OKGREEN + ' :: OK -> redis make test is successfull.' + bcolors.ENDC)
-                    compileStatus = True
-                else:
-                    doContinue = input(
-                        bcolors.FAIL + '!!! A problem was occurred, during "make test". \n You should run command  '
-                                       '"make test" manually on another screen then you should continue from here.  '
-                                       '\n Do you want to continue? Press (yes/no): ' + bcolors.ENDC)
-                    doContinue = doContinue.lower()
-                    if doContinue == 'yes':
-                        compileStatus = True
-                    else:
-                        compileStatus = False
-            elif doMakeTest == 'no':
-                compileStatus = True
-                logWrite(pareLogFile, bcolors.WARNING + 'You entered "no" . "make test" canceled.' + bcolors.ENDC)
-            else:
-                compileStatus = True
-                logWrite(pareLogFile,
-                         bcolors.WARNING + ' !!! You entered wrong value. "make test" canceled !!!' + bcolors.ENDC)
-    return compileStatus
+                 bcolors.FAIL + f' :: ERROR: Redis tar file not found: {redisTarFileName} '
+                                f'(looked in {redisTarballDir()} and the working directory)' + bcolors.ENDC)
+        return False
+
+    logWrite(pareLogFile,
+             bcolors.OKGREEN + ' ::' + tarPath + ' will be extracted and compiled in a temporary build area.\n'
+                               'please wait, the process (compile Redis - make) continue...' + bcolors.ENDC)
+
+    def afterBuild(tree):
+        """Interactive 'make test' step, run in the build area before the result is copied."""
+        logWrite(pareLogFile, bcolors.OKGREEN + ' :: OK ->  redis was compiled.' + bcolors.ENDC)
+        doMakeTest = input(bcolors.BOLD + '\n Do you want to "make test" Press (yes/no): ' + bcolors.ENDC)
+        doMakeTest = doMakeTest.lower()
+        if doMakeTest == 'yes':
+            logWrite(pareLogFile,
+                     bcolors.WARNING + 'please wait, the process (compile test - make test ) continue...' + bcolors.ENDC)
+            compileResponseTest = subprocess.getoutput('cd ' + shlex.quote(tree) + ' && make test')
+            if compileResponseTest.find('All tests passed') != -1:
+                logWrite(pareLogFile, bcolors.OKGREEN + ' :: OK -> redis make test is successfull.' + bcolors.ENDC)
+                return True
+            doContinue = input(
+                bcolors.FAIL + '!!! A problem was occurred, during "make test". \n You should run command  '
+                               '"make test" manually on another screen then you should continue from here.  '
+                               '\n Do you want to continue? Press (yes/no): ' + bcolors.ENDC)
+            return doContinue.lower() == 'yes'
+        if doMakeTest == 'no':
+            logWrite(pareLogFile, bcolors.WARNING + 'You entered "no" . "make test" canceled.' + bcolors.ENDC)
+        else:
+            logWrite(pareLogFile,
+                     bcolors.WARNING + ' !!! You entered wrong value. "make test" canceled !!!' + bcolors.ENDC)
+        return True
+
+    result = buildAndPublishRedis(tarPath, redisCurrentVersion, withModules, afterBuild)
+    if result['ok']:
+        logWrite(pareLogFile, bcolors.OKGREEN + ' :: ' + result['message'] + bcolors.ENDC)
+    else:
+        logWrite(pareLogFile, bcolors.FAIL + ' :: ' + result['message'] + bcolors.ENDC)
+    return result['ok']
 
 
-def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion):
+def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion, withModules=None):
     """
     Compiles Redis on a remote server.
     This is necessary when remote servers have different architectures (e.g., Linux vs macOS).
     The tar file is copied to the remote server and compiled there.
-    
+    withModules: None = plain make (legacy), False = core only, True = core + modules.
+
     Returns True if compilation was successful, False otherwise.
     """
     if is_local_server(serverIP):
@@ -2002,11 +2459,19 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion):
             pareLogFile,
             bcolors.WARNING + f' ::{serverIP}:: Optional compile tools missing: ' + ', '.join(prereq['missing_optional']) + bcolors.ENDC
         )
-    
-    # Check if tar file exists locally
-    if not os.path.exists(redisTarFileName):
+
+    if withModules:
+        modPrereq = check_redis_module_requirements(serverIP)
+        if not modPrereq['ok']:
+            logWrite(pareLogFile, bcolors.FAIL + f' ::{serverIP}:: ' + modPrereq['message'] + bcolors.ENDC)
+            return False
+
+    # Check if tar file exists locally (tarball directory first, then the working directory)
+    tarPath = findRedisTarball(redisTarFileName)
+    if not tarPath:
         logWrite(pareLogFile,
-                 bcolors.FAIL + f' :: ERROR: Redis tar file not found: {redisTarFileName}' + bcolors.ENDC)
+                 bcolors.FAIL + f' :: ERROR: Redis tar file not found: {redisTarFileName} '
+                                f'(looked in {redisTarballDir()} and the working directory)' + bcolors.ENDC)
         return False
     
     # Create binary base directory on remote server
@@ -2020,7 +2485,7 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion):
              bcolors.BOLD + f' ::{serverIP}:: Copying Redis tar file to remote server...' + bcolors.ENDC)
     
     scpStatus, scpOutput = subprocess.getstatusoutput(
-        f'scp {redisTarFileName} {pareOSUser}@{serverIP}:{redisBinaryBase}')
+        f'scp {shlex.quote(tarPath)} {pareOSUser}@{serverIP}:{redisBinaryBase}')
     
     if scpStatus != 0:
         logWrite(pareLogFile,
@@ -2037,15 +2502,15 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion):
     remote_compile_cmd = (
         f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} -C "'
         f'cd {redisBinaryBase} && '
-        f'tar -xvf {redisTarFileName} && '
+        f'tar -xvf {os.path.basename(tarPath)} && '
         f'cd redis-{redisCurrentVersion} && '
-        f'make"'
+        + redisMakeCommand(withModules, remote=True) + '"'
     )
-    
+
     compileStatus, compileOutput = subprocess.getstatusoutput(remote_compile_cmd)
-    
+
     # Check for successful compilation (look for "make test" in output which indicates success)
-    if 'make test' in compileOutput or 'Hint: It' in compileOutput:
+    if redisBuildSucceeded(compileOutput, withModules):
         logWrite(pareLogFile,
                  bcolors.OKGREEN + f' ::{serverIP}:: Redis compiled successfully on remote server.' + bcolors.ENDC)
         
