@@ -34,8 +34,9 @@ webview: ./run.sh
 <img width="799" height="927" alt="image" src="https://github.com/user-attachments/assets/48357446-2c37-4bf2-990a-ffb993447c3a" />
 
 
-## Unreleased (next version)
-#### Release Note			: Security hardening of the web UI and of every command the app runs: request values are validated, commands run as argument lists (no local shell), output is escaped.
+## Version: 3.4
+#### Update Date				: 13.12.2026
+#### Release Note			: Redis 8 module builds and per-server copy-or-compile, a reworked Cluster Maker (create the cluster as the final step), and security hardening of the web UI and of every command the app runs (validated requests, commands run as argument lists with no local shell, escaped output).
 
 #### Upgrade notes
 - **Manager > Command for all nodes:** the command is handed to redis-cli as arguments. `;`, `|` and `$(...)` are no longer run by a shell on the manager host, and `CONFIG GET *` now reaches Redis as a pattern.
