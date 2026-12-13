@@ -131,6 +131,22 @@ class ConfigFileWriting(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.root + 'not-there-yet/redisN1_P7001.conf'))
         self.assertTrue(os.path.isfile(self.root + 'conf/node1/redisN1_P7001.conf'))     # and it was copied on
 
+    def test_redisDirMaker_prepares_the_binary_directory_of_the_given_version(self):
+        base = self.root + 'bin/'
+        saved = {n: getattr(pareFunc, n) for n in ('redisBinaryBase', 'redisBinaryDir', 'redisDataDir', 'redisLogDir')}
+        try:
+            pareFunc.redisBinaryBase, pareFunc.redisBinaryDir = base, base + 'redis-9.9.9/'      # 9.9.9 is the configured one
+            pareFunc.redisDataDir, pareFunc.redisLogDir = self.root + 'data/', self.root + 'log/'
+            pareFunc.unixSocketDir, pareFunc.pidFileDir = self.root + 'sock/', self.root + 'pid/'
+            self.assertTrue(pareFunc.redisDirMaker('127.0.0.1', '1', '8.4.1'))
+            self.assertTrue(os.path.isdir(base + 'redis-8.4.1'))
+            self.assertFalse(os.path.exists(base + 'redis-9.9.9'))                          # the configured one is left alone
+            self.assertTrue(pareFunc.redisDirMaker('127.0.0.1', '1'))                       # default: the configured version
+            self.assertTrue(os.path.isdir(base + 'redis-9.9.9'))
+        finally:
+            for n, v in saved.items():
+                setattr(pareFunc, n, v)
+
     def test_a_failed_write_is_reported_not_ignored(self):
         open(self.root + 'a-file', 'w').close()
         pareFunc.pareTmpDir = self.root + 'a-file/sub/'              # cannot be created: its parent is a file

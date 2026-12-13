@@ -2759,12 +2759,14 @@ def redisConfMaker(nodeIP, nodeNumber, portNumber, maxMemorySize):
             return False
 
 
-def redisDirMaker(nodeIP, nodeNumber):
+def redisDirMaker(nodeIP, nodeNumber, redis_version=None):
     """
     Creates the necessary directories for Redis on local or remote server.
+    redis_version: the version whose binary directory is prepared (default: the configured one).
     Returns True if all directories were successfully created, False otherwise.
     """
     directoryDone = True
+    binaryDir = redisBinaryBase + 'redis-' + str(redis_version) + '/' if redis_version else redisBinaryDir
 
     if is_local_server(nodeIP):
         # Local server
@@ -2772,7 +2774,7 @@ def redisDirMaker(nodeIP, nodeNumber):
             redisDataDir,
             redisConfigDir,
             redisLogDir,
-            redisBinaryDir,
+            binaryDir,
             unixSocketDir,
             pidFileDir,
             redisConfigDir + 'node' + nodeNumber
@@ -2790,7 +2792,7 @@ def redisDirMaker(nodeIP, nodeNumber):
             redisDataDir,
             redisConfigDir,
             redisLogDir,
-            redisBinaryDir,
+            binaryDir,
             unixSocketDir,
             pidFileDir,
             redisConfigDir + 'node' + nodeNumber

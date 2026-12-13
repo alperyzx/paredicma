@@ -3811,7 +3811,7 @@ def create_cluster_wv(replication_number, skip_start=False, redis_version=None):
                 
                 if pareNode[4]:
                     server_list.append(node_ip)
-                    redisDirMaker(node_ip, str(node_number))
+                    redisDirMaker(node_ip, str(node_number), selected_version)
                     redisConfMaker(node_ip, str(node_number), port_number, max_memory_size)
             
             unique_servers = list(set(server_list))
