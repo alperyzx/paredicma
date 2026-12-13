@@ -37,6 +37,7 @@ webview: ./run.sh
 ## Unreleased
 #### Monitor page
 - *Ping Nodes*, *List Nodes*, *Slot Info*, *Cluster State Info* and *Memory Usage* are compact and load when the section is opened. The old buttons became a *Refresh* button at the top right, on the same line as the counts, with the time of the last update.
+- *Node Info* and *Server Info* run when the section is opened, with the first node, command and server selected. Changing a combobox runs them again automatically, so the *Get Server Info* button is gone and the *Refresh* button sits at the top right.
 - The nodes are pinged and queried at the same time, so a node that does not answer no longer makes the whole section wait for it.
 - *List Nodes* shows one two-line card per master (replicas as chips, node IDs shortened, full ID on hover and copied on click). *Memory Usage* uses readable units and no longer fails for a node without a memory limit (`maxmemory 0`).
 

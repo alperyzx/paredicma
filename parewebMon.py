@@ -669,6 +669,9 @@ css_style = """
         /* Section toolbar: a refresh button at the top right of a section */
         .section-toolbar { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-bottom: 8px; }
         .section-toolbar-main { flex: 1; min-width: 0; }
+        .toolbar-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .toolbar-fields label { width: auto; margin: 0; font-size: 0.9em; opacity: 0.85; }
+        .toolbar-fields select { padding: 3px 6px; max-width: 100%; }
         .section-updated { font-size: 0.85em; opacity: 0.7; }
         .refresh-button { padding: 4px 12px; margin: 0; font-size: 13px; }
         .refresh-button:disabled { opacity: 0.55; cursor: wait; }
@@ -1847,36 +1850,42 @@ async def monitor():
         <div id="list-nodes-result"></div>
     </div>
 
-    <button class="collapsible">3 - Node Info</button>
+    <button class="collapsible" data-on-open="fetchNodeInfo">3 - Node Info</button>
     <div class="content">
-        <form id="node-info-form" onsubmit="fetchNodeInfo(event)">
-            <div class="button-container">
-                <label for="redisNode">Redis Node:</label>
-                <select id="redisNode" name="redisNode" onchange="fetchNodeInfo(new Event('submit', {{cancelable: true}}))">
-                    {''.join([f"<option value='{node}'>{node}</option>" for node in nodeList])}
-                </select>
-            </div>
-            <div class="button-container" style="margin-top: 10px;">
-                <label for="command">Command:</label>
-                <select id="command" name="command" onchange="fetchNodeInfo(new Event('submit', {{cancelable: true}}))">
-                    {''.join([f"<option value='{sec.esc(command)}'>{sec.esc(command)}</option>" for command in commandsAvailable])}
-                </select>
+        <form id="node-info-form" onsubmit="return false">
+            <div class="section-toolbar">
+                <div id="node-info-summary" class="section-toolbar-main toolbar-fields" data-keep>
+                    <label for="redisNode">Node</label>
+                    <select id="redisNode" name="redisNode" onchange="fetchNodeInfo()">
+                        {''.join([f"<option value='{sec.esc(node)}'>{sec.esc(node)}</option>" for node in nodeList])}
+                    </select>
+                    <label for="command">Command</label>
+                    <select id="command" name="command" onchange="fetchNodeInfo()">
+                        {''.join([f"<option value='{sec.esc(command)}'>{sec.esc(command)}</option>" for command in commandsAvailable])}
+                    </select>
+                </div>
+                <span id="node-info-updated" class="section-updated"></span>
+                <button type="button" id="node-info-refresh" class="monitor-button refresh-button" onclick="fetchNodeInfo()" title="Read the node information again">&#8635; Refresh</button>
             </div>
         </form>
-        <div id="node-info-result" style="margin-top: 10px;"></div>
+        <div id="node-info-result"></div>
     </div>
 
-    <button class="collapsible">4 - Server Info</button>
+    <button class="collapsible" data-on-open="fetchServerInfo">4 - Server Info</button>
     <div class="content">
-        <form id="server-info-form" onsubmit="fetchServerInfo(event)">
-            <div class="button-container">
-                <label for="server_ip"><input class="monitor-button" type="submit" value="Get Server Info"></label>
-                <select id="server_ip" name="server_ip">
-                    {''.join([f"<option value='{server}'>{server}</option>" for server in uniqueservers])}
-                </select>
+        <form id="server-info-form" onsubmit="return false">
+            <div class="section-toolbar">
+                <div id="server-info-summary" class="section-toolbar-main toolbar-fields" data-keep>
+                    <label for="server_ip">Server</label>
+                    <select id="server_ip" name="server_ip" onchange="fetchServerInfo()">
+                        {''.join([f"<option value='{sec.esc(server)}'>{sec.esc(server)}</option>" for server in uniqueservers])}
+                    </select>
+                </div>
+                <span id="server-info-updated" class="section-updated"></span>
+                <button type="button" id="server-info-refresh" class="monitor-button refresh-button" onclick="fetchServerInfo()" title="Read the server information again">&#8635; Refresh</button>
             </div>
         </form>
-        <div id="server-info-result" style="margin-top: 10px;"></div>
+        <div id="server-info-result"></div>
     </div>
 
     <button class="collapsible" data-on-open="fetchSlotInfo">5 - Slot Info</button>
@@ -1966,19 +1975,22 @@ async def monitor():
             const button = document.getElementById(prefix + '-refresh');
             const updated = document.getElementById(prefix + '-updated');
             const summary = document.getElementById(prefix + '-summary');
+            const keepToolbar = summary.hasAttribute('data-keep');     // the toolbar holds comboboxes, not a counts bar
             button.disabled = true;
             if (!result.innerHTML.trim()) result.innerHTML = '<p>Loading...</p>';
             fetch(url)
                 .then(response => response.text())
                 .then(data => {{
                     result.innerHTML = data;
-                    const bar = result.querySelector('.nl-summary');
-                    summary.innerHTML = '';
-                    if (bar) summary.appendChild(bar);
+                    if (!keepToolbar) {{
+                        const bar = result.querySelector('.nl-summary');
+                        summary.innerHTML = '';
+                        if (bar) summary.appendChild(bar);
+                    }}
                     updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
                 }})
                 .catch(error => {{
-                    summary.innerHTML = '';
+                    if (!keepToolbar) summary.innerHTML = '';
                     result.innerHTML = "<p style='color: red;'>Error fetching " + what + ": " + error + "</p>";
                 }})
                 .finally(() => {{ button.disabled = false; }});
@@ -1987,35 +1999,23 @@ async def monitor():
         function fetchPingNodes() {{ loadMonitorSection('{APP_PREFIX}/monitor/ping-nodes/', 'ping-nodes', 'ping nodes'); }}
         function fetchListNodes() {{ loadMonitorSection('{APP_PREFIX}/monitor/list-nodes/', 'list-nodes', 'list nodes'); }}
 
-        function fetchNodeInfo(event) {{
-            event.preventDefault();
-            const formData = new FormData(document.getElementById('node-info-form'));
-            const params = new URLSearchParams(formData).toString();
-            
-            document.getElementById('node-info-result').innerHTML = "<p>Loading...</p>";
-            
-            fetch('{APP_PREFIX}/monitor/node-info/?' + params)
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('node-info-result').innerHTML = data;
-                }})
-                .catch(error => {{
-                    document.getElementById('node-info-result').innerHTML = "<p style='color: red;'>Error fetching node info: " + error + "</p>";
-                }});
+        // Node Info and Server Info run when the section is opened and again whenever a combobox changes.
+        function fetchNodeInfo() {{
+            if (!document.getElementById('redisNode').value) {{
+                document.getElementById('node-info-result').innerHTML = '<p>No nodes in the node list.</p>';
+                return;
+            }}
+            const params = new URLSearchParams(new FormData(document.getElementById('node-info-form'))).toString();
+            loadMonitorSection('{APP_PREFIX}/monitor/node-info/?' + params, 'node-info', 'node info');
         }}
 
-        function fetchServerInfo(event) {{
-            event.preventDefault();
-            const formData = new FormData(document.getElementById('server-info-form'));
-            const params = new URLSearchParams(formData).toString();
-            fetch('{APP_PREFIX}/monitor/server-info/?' + params)
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('server-info-result').innerHTML = data;
-                }})
-                .catch(error => {{
-                    document.getElementById('server-info-result').innerHTML = "<p style='color: red;'>Error fetching server info: " + error + "</p>";
-                }});
+        function fetchServerInfo() {{
+            if (!document.getElementById('server_ip').value) {{
+                document.getElementById('server-info-result').innerHTML = '<p>No servers in the node list.</p>';
+                return;
+            }}
+            const params = new URLSearchParams(new FormData(document.getElementById('server-info-form'))).toString();
+            loadMonitorSection('{APP_PREFIX}/monitor/server-info/?' + params, 'server-info', 'server info');
         }}
 
         function fetchSlotInfo() {{ loadMonitorSection('{APP_PREFIX}/monitor/slot-info/', 'slot-info', 'slot info'); }}
