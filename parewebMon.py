@@ -389,39 +389,7 @@ async def refresh_config():
 # Define the ping-nodes endpoint
 @app.get("/monitor/ping-nodes/")
 def ping_nodes():
-    pong_number = 0
-    non_pong_number = 0
-    ping_results = []
-
-    for pareNode in pareNodes:
-        node_ip = pareNode[0][0]
-        port_number = pareNode[1][0]
-
-        if pareNode[4]:
-            isPing = pingredisNode(node_ip, port_number)
-            if isPing:
-                ping_result = [node_ip, port_number, "OK"]
-                pong_number += 1
-            else:
-                ping_result = [node_ip, port_number, "NOT OK"]
-                non_pong_number += 1
-            ping_results.append(ping_result)
-
-    # Prepare the table content with inline CSS styles
-    table_content = "<table><tr><th>Server IP</th><th>Port</th><th>Status</th></tr>"
-    for result in ping_results:
-        if result[2] == "OK":
-            status_style = "color: green;"
-        else:
-            status_style = "color: red;"
-        table_content += f"<tr><td>{result[0]}</td><td>{result[1]}</td><td style='{status_style}'>{result[2]}</td></tr>"
-    table_content += "</table>"
-
-    # Prepare the response message
-    response_message = f"{css_style}<html><title>Pinging Nodes</title><body><h2>Pinging Nodes...</h2>{table_content}<p>OK Nodes = {pong_number}<br>Not OK Nodes = {non_pong_number}</p></body></html>"
-
-    # Return the response with content type set to text/html
-    return Response(content=response_message, media_type="text/html")
+    return HTMLResponse(content=ping_nodes_html_wv(ping_active_nodes_wv(pareNodes)))
 
 
 # Define the list-nodes endpoint
@@ -514,269 +482,28 @@ async def get_server_info(server_ip: str):
 
 
 # Modify the monitor_slot_info endpoint to return HTML-formatted cluster information
-@app.get("/monitor/slot-info/", response_class=Response)
-async def monitor_slot_info():
-    html_content = f"{css_style}<html><title>Cluster Slot Info</title><body>"
-    for pareNode in pareNodes:
-        nodeIP = pareNode[0][0]
-        portNumber = pareNode[1][0]
-        if pareNode[4] and validIP(nodeIP):
-            isPing = pingredisNode(nodeIP, portNumber)
-            if isPing:
-                try:
-                    # Use the full detailed version for the monitor page
-                    cluster_info = slotInfo_wv(nodeIP, portNumber)
-                    if cluster_info:
-                        # Format the cluster information in HTML
-                        html_content += f"<pre>{cluster_info}</pre>"
-                        break  # Stop processing after getting information from one node
-                except Exception as e:
-                    print(f"Error retrieving cluster information for Node IP: {nodeIP}, Port: {portNumber}")
-                    print(f"Error message: {str(e)}")
-                    continue  # Continue to the next node
-
-    html_content += "</body></html>"
-    return Response(content=html_content, media_type="text/html")
+@app.get("/monitor/slot-info/", response_class=HTMLResponse)
+def monitor_slot_info():
+    contact = next(((node[0][0], node[1][0]) for node in pareNodes
+                    if node[4] and validIP(node[0][0]) and pingredisNode(node[0][0], node[1][0])), None)
+    if not contact:
+        return HTMLResponse(content='<p style="color: red;">No reachable node to ask for slot information.</p>')
+    ip, port = contact
+    _, nodes_output = redisCliQuery(ip, port, ['CLUSTER', 'NODES'])
+    _, check_output = runArgs(redisClusterArgs('check', f'{ip}:{port}'))
+    return HTMLResponse(content=slot_info_html_wv(nodes_output, check_output))
 
 
 # Define the endpoint to retrieve cluster state information
 @app.get("/monitor/cluster-state-info", response_class=HTMLResponse)
-async def monitor_cluster_state_info():
-    all_cluster_state_info = ""  # Initialize variable to hold information for all nodes
-    for pareNode in pareNodes:
-        nodeIP = pareNode[0][0]
-        portNumber = pareNode[1][0]
-        if pareNode[4]:
-          isPing = pingredisNode(nodeIP, portNumber)
-          try:
-            if isPing:
-                # Retrieve cluster state information for the node
-                cluster_state_info = clusterStateInfo_wv(nodeIP, portNumber)
-                # Determine the color based on the cluster state
-                color = "green" if "ok" in cluster_state_info.lower() else "red"
-                # Append the cluster state information to the overall information
-                all_cluster_state_info += f"{css_style}<p style='color: {color};'>RedisNode: {sec.esc(nodeIP)}:{sec.esc(portNumber)} :: <b>{cluster_state_info}</b> </p>"
-            else:
-                # Node is unreachable, add it to the response with a label
-                all_cluster_state_info += f"{css_style}<p style='color: gray;'>RedisNode: {sec.esc(nodeIP)}:{sec.esc(portNumber)} :: Unreachable</p>"
-          except Exception as e:
-            print(f"Error retrieving cluster information for RedisNode: {nodeIP}:{portNumber}")
-            print(f"Error message: {str(e)}")
-            continue  # Continue to the next node
-
-    return all_cluster_state_info
+def monitor_cluster_state_info():
+    return HTMLResponse(content=cluster_state_html_wv(cluster_states_wv(pareNodes)))
 
 
 @app.get("/monitor/memory-usage", response_class=HTMLResponse)
-async def show_memory_usage():
-    memory_usage_html = f"""
-    {css_style}
-    <html>
-    <head>
-        <title>Memory Usage</title>
-        <style>
-            .memory-table {{
-                width: 100%;
-                border-collapse: collapse;
-                margin: 20px 0;
-                font-family: Arial, sans-serif;
-                box-shadow: 0 0 20px rgba(0, 0, 0, 0.15);
-            }}
-            .memory-table th {{
-                padding: 12px 15px;
-                text-align: left;
-            }}
-            .memory-table td {{
-                padding: 10px 15px;
-                border-bottom: 1px solid #ddd;
-            }}
-            .memory-table tr:hover {{
-                background-color: rgba(200, 200, 200, 0.1);
-            }}
-            /* Different background colors for master and slave nodes */
-            .master-node {{
-                background-color: rgba(33, 150, 243, 0.1);
-                border-left: 4px solid #2196F3;
-            }}
-            .slave-node {{
-                background-color: rgba(76, 175, 80, 0.1);
-                border-left: 4px solid #4CAF50;
-            }}
-            /* Memory usage indicators */
-            .memory-usage-low {{ color: #4CAF50; }}
-            .memory-usage-medium {{ color: #FFC107; }}
-            .memory-usage-high {{ color: #F44336; }}
-            .node-down {{ 
-                color: #999; 
-                background-color: rgba(150, 150, 150, 0.1);
-                border-left: 4px solid #9E9E9E;
-            }}
-            .summary-box {{
-                margin-top: 20px;
-                padding: 15px;
-                border-radius: 5px;
-                box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-                background-color: rgba(33, 150, 243, 0.05);
-                border: 1px solid rgba(33, 150, 243, 0.2);
-            }}
-            .meter {{
-                height: 10px;
-                width: 100%;
-                background: rgba(200, 200, 200, 0.2);
-                border-radius: 5px;
-                margin-top: 5px;
-            }}
-            .meter-fill {{
-                height: 100%;
-                border-radius: 5px;
-                background-color: var(--meter-color, #4CAF50);
-                transition: width 0.3s ease, background-color 0.3s ease;
-            }}
-            .section-header {{
-                padding: 10px 15px;
-                margin-top: 15px;
-                border-radius: 3px;
-                font-weight: bold;
-            }}
-            .master-header {{
-                color: #2196F3;
-            }}
-            .slave-header {{
-                color: #4CAF50;
-            }}
-            .down-header {{
-                color: #9E9E9E;
-            }}
-        </style>
-    </head>
-    <body>
-        <h2>Redis Cluster Memory Usage</h2>
-        
-        <div class="section-header master-header">Master Nodes</div>
-        <table class="memory-table">
-            <tr>
-                <th>Node Address</th>
-                <th>Used Memory</th>
-                <th>Max Memory</th>
-                <th>Usage</th>
-            </tr>
-    """
+def show_memory_usage():
+    return HTMLResponse(content=memory_usage_html_wv(memory_rows_wv(pareNodes)))
 
-    total_used_mem_byte = 0
-    total_max_mem_byte = 0
-    master_nodes_info = ""
-    slave_nodes_info = ""
-    down_nodes_info = ""
-
-    for pare_node in pareNodes:
-        if pare_node[4]:  # Check if the node is marked as active
-            node_ip = pare_node[0][0]
-            port_number = pare_node[1][0]
-            node_address = f"{node_ip}:{port_number}"
-
-            isPing = pingredisNode(node_ip, port_number)
-            if isPing:
-                mem_status, mem_response = redisCliQuery(node_ip, port_number, ['info', 'memory'], grep_any=['used_memory:', 'maxmemory:'])
-                if mem_status == 0:
-                    used_mem_byte = float(mem_response[12:mem_response.find('maxmemory:') - 1])
-                    max_mem_byte = float(mem_response[mem_response.find('maxmemory:') + 10:])
-                    used_mem_gb = round(used_mem_byte / (1024 * 1024 * 1024), 3)
-                    max_mem_gb = round(max_mem_byte / (1024 * 1024 * 1024), 3)
-                    usage_per_mem = round((used_mem_gb / max_mem_gb) * 100, 2)
-
-                    is_master = isNodeMaster(node_ip, None, port_number)
-                    node_class = "master-node" if is_master else "slave-node"
-
-                    # Determine usage level
-                    usage_class = "memory-usage-low" if usage_per_mem < 70 else \
-                                  "memory-usage-medium" if 70 <= usage_per_mem < 85 else \
-                                  "memory-usage-high"
-
-                    # Create a visual meter for memory usage
-                    usage_meter = f"""
-                    <div class="meter">
-                        <div class="meter-fill" style="width: {usage_per_mem}%;"></div>
-                    </div>
-                    """
-
-                    node_info = f"""
-                    <tr class="{node_class}">
-                        <td>{node_address}</td>
-                        <td>{used_mem_gb} GB</td>
-                        <td>{max_mem_gb} GB</td>
-                        <td class="{usage_class}">{usage_per_mem}% {usage_meter}</td>
-                    </tr>
-                    """
-
-                    if is_master:
-                        master_nodes_info += node_info
-                        total_used_mem_byte += used_mem_byte
-                        total_max_mem_byte += max_mem_byte
-                    else:
-                        slave_nodes_info += node_info
-                else:
-                    print(f"Error retrieving memory information for Node IP: {node_ip}, Port: {port_number}")
-            else:
-                down_nodes_info += f"""
-                <tr class="node-down">
-                    <td>{node_address}</td>
-                    <td colspan="3">Node not responding</td>
-                </tr>
-                """
-
-    memory_usage_html += master_nodes_info
-    memory_usage_html += """</table>"""
-
-    memory_usage_html += """
-        <div class="section-header slave-header">Slave Nodes</div>
-        <table class="memory-table">
-            <tr>
-                <th>Node Address</th>
-                <th>Used Memory</th>
-                <th>Max Memory</th>
-                <th>Usage</th>
-            </tr>
-    """
-
-    memory_usage_html += slave_nodes_info
-    memory_usage_html += """</table>"""
-
-    if down_nodes_info:
-        memory_usage_html += """
-            <div class="section-header down-header">Down Nodes</div>
-            <table class="memory-table">
-                <tr>
-                    <th>Node Address</th>
-                    <th colspan="3">Status</th>
-                </tr>
-        """
-        memory_usage_html += down_nodes_info
-        memory_usage_html += """</table>"""
-
-    # Calculate summary information
-    total_used_mem = round((total_used_mem_byte / (1024 * 1024 * 1024)), 3)
-    total_max_mem = round((total_max_mem_byte / (1024 * 1024 * 1024)), 3)
-    total_mem_per = round(((total_used_mem / total_max_mem) * 100), 2) if total_max_mem > 0 else 0
-
-    # Create a visual meter for total memory usage
-    total_meter = f"""
-    <div class="meter">
-        <div class="meter-fill" style="width: {total_mem_per}%;"></div>
-    </div>
-    """
-
-    # Add summary box
-    memory_usage_html += f"""
-    <div class="summary-box">
-        <h3>Cluster Summary (Master Nodes)</h3>
-        <p><b>Total Memory Usage:</b> {total_used_mem} GB / {total_max_mem} GB ({total_mem_per}%)</p>
-        {total_meter}
-    </div>
-    </body>
-    </html>
-    """
-
-    return HTMLResponse(content=memory_usage_html)
 
 # Define the CSS styles for different button types
 css_style = """
@@ -2100,12 +1827,14 @@ async def monitor():
     </div>
     <hr>
 
-    <button class="collapsible">1 - Ping Nodes</button>
+    <button class="collapsible" data-on-open="fetchPingNodes">1 - Ping Nodes</button>
     <div class="content">
-        <div class="button-container">
-            <button class="monitor-button" onclick="fetchPingNodes()">Ping Nodes</button>
+        <div class="section-toolbar">
+            <div id="ping-nodes-summary" class="section-toolbar-main"></div>
+            <span id="ping-nodes-updated" class="section-updated"></span>
+            <button id="ping-nodes-refresh" class="monitor-button refresh-button" onclick="fetchPingNodes()" title="Ping the nodes again">&#8635; Refresh</button>
         </div>
-        <div id="ping-nodes-result" style="margin-top: 10px;"></div>
+        <div id="ping-nodes-result"></div>
     </div>
 
     <button class="collapsible" data-on-open="fetchListNodes">2 - List Nodes</button>
@@ -2150,28 +1879,34 @@ async def monitor():
         <div id="server-info-result" style="margin-top: 10px;"></div>
     </div>
 
-    <button class="collapsible">5 - Slot Info</button>
+    <button class="collapsible" data-on-open="fetchSlotInfo">5 - Slot Info</button>
     <div class="content">
-        <div class="button-container">
-            <button class="monitor-button" onclick="fetchSlotInfo()">Get Slot Info</button>
+        <div class="section-toolbar">
+            <div id="slot-info-summary" class="section-toolbar-main"></div>
+            <span id="slot-info-updated" class="section-updated"></span>
+            <button id="slot-info-refresh" class="monitor-button refresh-button" onclick="fetchSlotInfo()" title="Read the slot information again">&#8635; Refresh</button>
         </div>
-        <div id="slot-info-result" style="margin-top: 10px;"></div>
+        <div id="slot-info-result"></div>
     </div>
 
-    <button class="collapsible">6 - Cluster State Info</button>
+    <button class="collapsible" data-on-open="fetchClusterStateInfo">6 - Cluster State Info</button>
     <div class="content">
-        <div class="button-container">
-            <button class="monitor-button" onclick="fetchClusterStateInfo()">Get Cluster State Info</button>
+        <div class="section-toolbar">
+            <div id="cluster-state-info-summary" class="section-toolbar-main"></div>
+            <span id="cluster-state-info-updated" class="section-updated"></span>
+            <button id="cluster-state-info-refresh" class="monitor-button refresh-button" onclick="fetchClusterStateInfo()" title="Read the cluster state again">&#8635; Refresh</button>
         </div>
-        <div id="cluster-state-info-result" style="margin-top: 10px;"></div>
+        <div id="cluster-state-info-result"></div>
     </div>
 
-    <button class="collapsible">7 - Memory Usage</button>
+    <button class="collapsible" data-on-open="fetchMemoryUsage">7 - Memory Usage</button>
     <div class="content">
-        <div class="button-container">
-            <button class="monitor-button" onclick="fetchMemoryUsage()">Get Memory Usage</button>
+        <div class="section-toolbar">
+            <div id="memory-usage-summary" class="section-toolbar-main"></div>
+            <span id="memory-usage-updated" class="section-updated"></span>
+            <button id="memory-usage-refresh" class="monitor-button refresh-button" onclick="fetchMemoryUsage()" title="Read the memory usage again">&#8635; Refresh</button>
         </div>
-        <div id="memory-usage-result" style="margin-top: 10px;"></div>
+        <div id="memory-usage-result"></div>
     </div>
 
     <button class="collapsible">8 - AI Cluster Health Analysis</button>
@@ -2224,29 +1959,19 @@ async def monitor():
             }});
         }});
 
-        function fetchPingNodes() {{
-            fetch('{APP_PREFIX}/monitor/ping-nodes/')
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('ping-nodes-result').innerHTML = data;
-                }})
-                .catch(error => {{
-                    document.getElementById('ping-nodes-result').innerHTML = "<p style='color: red;'>Error fetching ping nodes: " + error + "</p>";
-                }});
-        }}
-
-        function fetchListNodes() {{
-            const result = document.getElementById('list-nodes-result');
-            const button = document.getElementById('list-nodes-refresh');
-            const updated = document.getElementById('list-nodes-updated');
-            const summary = document.getElementById('list-nodes-summary');
+        // Loads a monitor section: the counts bar goes on the toolbar line next to the refresh button.
+        // The old content stays visible while the new one loads.
+        function loadMonitorSection(url, prefix, what) {{
+            const result = document.getElementById(prefix + '-result');
+            const button = document.getElementById(prefix + '-refresh');
+            const updated = document.getElementById(prefix + '-updated');
+            const summary = document.getElementById(prefix + '-summary');
             button.disabled = true;
-            if (!result.innerHTML.trim()) result.innerHTML = '<p>Loading...</p>';   // keep the old list while refreshing
-            fetch('{APP_PREFIX}/monitor/list-nodes/')
+            if (!result.innerHTML.trim()) result.innerHTML = '<p>Loading...</p>';
+            fetch(url)
                 .then(response => response.text())
                 .then(data => {{
                     result.innerHTML = data;
-                    // the masters / replicas / down counts go on the toolbar line, next to the refresh button
                     const bar = result.querySelector('.nl-summary');
                     summary.innerHTML = '';
                     if (bar) summary.appendChild(bar);
@@ -2254,10 +1979,13 @@ async def monitor():
                 }})
                 .catch(error => {{
                     summary.innerHTML = '';
-                    result.innerHTML = "<p style='color: red;'>Error fetching list nodes: " + error + "</p>";
+                    result.innerHTML = "<p style='color: red;'>Error fetching " + what + ": " + error + "</p>";
                 }})
                 .finally(() => {{ button.disabled = false; }});
         }}
+
+        function fetchPingNodes() {{ loadMonitorSection('{APP_PREFIX}/monitor/ping-nodes/', 'ping-nodes', 'ping nodes'); }}
+        function fetchListNodes() {{ loadMonitorSection('{APP_PREFIX}/monitor/list-nodes/', 'list-nodes', 'list nodes'); }}
 
         function fetchNodeInfo(event) {{
             event.preventDefault();
@@ -2290,77 +2018,9 @@ async def monitor():
                 }});
         }}
 
-        function fetchSlotInfo() {{
-            fetch('{APP_PREFIX}/monitor/slot-info/')
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('slot-info-result').innerHTML = data;
-                }})
-                .catch(error => {{
-                    document.getElementById('slot-info-result').innerHTML = "<p style='color: red;'>Error fetching slot info: " + error + "</p>";
-                }});
-        }}
-
-        function fetchClusterStateInfo() {{
-            fetch('{APP_PREFIX}/monitor/cluster-state-info/')
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('cluster-state-info-result').innerHTML = data;
-                }})
-                .catch(error => {{
-                    document.getElementById('cluster-state-info-result').innerHTML = "<p style='color: red;'>Error fetching cluster state info: " + error + "</p>";
-                }});
-        }}
-
-        function fetchMemoryUsage() {{
-            fetch('{APP_PREFIX}/monitor/memory-usage/')
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('memory-usage-result').innerHTML = data;
-                }})
-                .catch(error => {{
-                    document.getElementById('memory-usage-result').innerHTML = "<p style='color: red;'>Error fetching memory usage: " + error + "</p>";
-                }});
-        }}
-        
-        function updateMeter(element, percentage) {{
-            element.style.width = percentage + '%';
-            
-            // Set color based on percentage thresholds
-            if (percentage < 40) {{
-                element.style.backgroundColor = '#4CAF50'; // Green for low usage
-            }} else if (percentage < 70) {{
-                element.style.backgroundColor = '#FFC107'; // Yellow for medium usage
-            }} else {{
-                element.style.backgroundColor = '#F44336'; // Red for high usage
-            }}
-        }}
-        
-        function initializeMeters() {{
-            const meters = document.querySelectorAll('.meter-fill');
-            meters.forEach(meter => {{
-                const width = meter.style.width;
-                const percentage = parseFloat(width);
-                updateMeter(meter, percentage);
-            }});
-        }}
-        
-        document.addEventListener('DOMContentLoaded', function() {{
-            initializeMeters();
-        }});
-        
-        function fetchMemoryUsage() {{
-            fetch('{APP_PREFIX}/monitor/memory-usage/')
-                .then(response => response.text())
-                .then(data => {{
-                    document.getElementById('memory-usage-result').innerHTML = data;
-                    setTimeout(initializeMeters, 100);
-                }})
-                .catch(error => {{
-                    document.getElementById('memory-usage-result').innerHTML =
-                        "<p style='color: red;'>Error fetching memory usage: " + error + "</p>";
-                }});
-        }}
+        function fetchSlotInfo() {{ loadMonitorSection('{APP_PREFIX}/monitor/slot-info/', 'slot-info', 'slot info'); }}
+        function fetchClusterStateInfo() {{ loadMonitorSection('{APP_PREFIX}/monitor/cluster-state-info', 'cluster-state-info', 'cluster state info'); }}
+        function fetchMemoryUsage() {{ loadMonitorSection('{APP_PREFIX}/monitor/memory-usage', 'memory-usage', 'memory usage'); }}
 
         function fetchAIClusterHealth() {{
             const resultDiv = document.getElementById('ai-cluster-health-result');

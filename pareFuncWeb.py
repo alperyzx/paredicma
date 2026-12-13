@@ -97,7 +97,7 @@ def is_local_server(serverIP):
     return False
 
 
-NODE_LIST_CSS = """
+MONITOR_BASE_CSS = """
 <style>
 .node-list, .section-toolbar { --nl-card:#fff; --nl-border:#d9d9d9; --nl-chip:#f4f6f8; --nl-chip-border:#e0e0e0; --nl-text:#2b2b2b;
              --nl-muted:#5a5a5a; --nl-bar:#e3f2fd; --nl-head1:#2196F3; --nl-head2:#1976D2; --nl-down-bg:#ffebee;
@@ -114,6 +114,31 @@ html[data-theme="dark"] .node-list, html[data-theme="dark"] .section-toolbar { -
 .nl-summary { display:flex; gap:18px; padding:6px 12px; background:var(--nl-bar); border-radius:6px; margin-bottom:8px; flex-wrap:wrap; }
 .nl-summary b { font-size:1.15em; margin-right:4px; }
 .section-toolbar .nl-summary { margin-bottom:0; flex:1; }   /* the bar sits in the toolbar next to the refresh button */
+.nl-chip { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border:1px solid var(--nl-chip-border);
+           border-left:3px solid #4CAF50; border-radius:4px; background:var(--nl-chip); color:var(--nl-text); }
+.nl-chip small { font-family:monospace; color:var(--nl-muted); }
+.nl-none { color:var(--nl-muted); font-style:italic; padding:1px 2px; }
+.nl-copy { cursor:pointer; }
+.nl-copy:hover { text-decoration:underline; }
+.nl-table { width:100%; border-collapse:collapse; margin:0; }
+.nl-table th { text-align:left; padding:3px 8px; border-bottom:1px solid var(--nl-border); font-size:.85em; color:var(--nl-muted); }
+.nl-table td { padding:3px 8px; border-bottom:1px solid var(--nl-chip-border); vertical-align:middle; }
+.nl-table tr:hover td { background:var(--nl-chip); }
+.nl-table .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.nl-table code, .nl-table .mono { font-family:monospace; font-size:.9em; }
+.nl-role { font-size:.8em; font-weight:bold; padding:1px 6px; border-radius:3px; color:#fff; }
+.nl-role.m { background:#2196F3; } .nl-role.s { background:#4CAF50; } .nl-role.x { background:#9e9e9e; }
+.nl-meter { display:inline-block; vertical-align:middle; width:70px; height:8px; background:var(--nl-chip-border); border-radius:4px; overflow:hidden; margin-right:6px; }
+.nl-meter span { display:block; height:100%; }
+.nl-status { display:flex; flex-wrap:wrap; gap:6px; margin:6px 0; }
+.nl-status .ok { border-left-color:#4CAF50; } .nl-status .bad { border-left-color:#f44336; }
+.nl-raw { margin-top:8px; } .nl-raw summary { cursor:pointer; color:var(--nl-muted); }
+.nl-raw pre { font-size:11px; max-height:300px; overflow:auto; background:var(--nl-chip); padding:6px 8px; border-radius:4px; margin:4px 0 0; }
+</style>
+"""
+
+NODE_LIST_CSS = MONITOR_BASE_CSS + """
+<style>
 .nl-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:8px; }
 .nl-card { border:1px solid var(--nl-border); border-radius:6px; background:var(--nl-card); overflow:hidden; }
 .nl-head { display:flex; align-items:center; gap:8px; padding:4px 10px; color:#fff;
@@ -122,12 +147,6 @@ html[data-theme="dark"] .node-list, html[data-theme="dark"] .section-toolbar { -
 .nl-id { font-family:monospace; font-size:.85em; opacity:.92; }
 .nl-slots { margin-left:auto; font-size:.82em; background:rgba(255,255,255,.22); padding:1px 7px; border-radius:4px; white-space:nowrap; }
 .nl-replicas { display:flex; flex-wrap:wrap; gap:5px; padding:5px 8px; }
-.nl-chip { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border:1px solid var(--nl-chip-border);
-           border-left:3px solid #4CAF50; border-radius:4px; background:var(--nl-chip); color:var(--nl-text); }
-.nl-chip small { font-family:monospace; color:var(--nl-muted); }
-.nl-none { color:var(--nl-muted); font-style:italic; padding:1px 2px; }
-.nl-copy { cursor:pointer; }
-.nl-copy:hover { text-decoration:underline; }
 .nl-problem { margin-top:8px; padding:6px 10px; border-radius:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 .nl-down { background:var(--nl-down-bg); border:1px solid var(--nl-down-border); }
 .nl-down b { color:var(--nl-down-text); }
@@ -136,6 +155,257 @@ html[data-theme="dark"] .node-list, html[data-theme="dark"] .section-toolbar { -
 .nl-unknown .nl-chip { border-left-color:#9e9e9e; }
 </style>
 """
+
+PING_CSS = MONITOR_BASE_CSS + """
+<style>
+.ping-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:6px; }
+.pn-server { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; border:1px solid var(--nl-border);
+             border-radius:6px; background:var(--nl-card); }
+.pn-server.pn-bad { border-color:var(--nl-down-border); background:var(--nl-down-bg); }
+.pn-ip { font-weight:bold; min-width:8.5em; }
+.pn-ports { display:flex; flex-wrap:wrap; gap:5px; }
+.pn-ok { border-left-color:#4CAF50; }
+.pn-ok .pn-mark { color:#4CAF50; }
+.pn-fail { border-left-color:#f44336; }
+.pn-fail .pn-mark { color:#f44336; font-weight:bold; }
+.pn-gray { border-left-color:#9e9e9e; }
+.pn-gray .pn-mark { color:#9e9e9e; font-weight:bold; }
+</style>
+"""
+
+
+# ---------------------------------------------------------------------------
+# Monitor sections 6 and 7 and 5: data collection (concurrent) and compact HTML
+# ---------------------------------------------------------------------------
+def human_bytes(number):
+    """1536 -> '1.5 KB'"""
+    value = float(number)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if value < 1024 or unit == 'TB':
+            return f'{value:.0f} {unit}' if unit == 'B' else f'{value:.1f} {unit}'
+        value /= 1024
+
+
+def _each_active_node(nodes, work):
+    """Run work(ip, port) for every active node at the same time. Returns the results in node list order."""
+    from concurrent.futures import ThreadPoolExecutor
+    active = [(node[0][0], node[1][0]) for node in nodes if node[4]]
+    if not active:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(active))) as pool:
+        return list(pool.map(lambda address: work(address[0], address[1]), active))
+
+
+def cluster_states_wv(nodes, ping=None, query=None):
+    """[(ip, port, state)] with state 'ok', 'fail', another cluster_state text, or 'unreachable'."""
+    ping = ping or pingredisNode
+    query = query or redisCliQuery
+
+    def work(ip, port):
+        if not ping(ip, port):
+            return ip, port, 'unreachable'
+        status, output = query(ip, port, ['cluster', 'info'], grep=['cluster_state'])
+        match = re.search(r'cluster_state:(\S+)', output or '')
+        return ip, port, (match.group(1) if match else 'unreachable')
+    return _each_active_node(nodes, work)
+
+
+def cluster_state_html_wv(results):
+    """Compact HTML for Monitor "Cluster State Info": counts bar plus a check or cross per node, grouped by server."""
+    ok = sum(1 for _, _, s in results if s == 'ok')
+    unreachable = sum(1 for _, _, s in results if s == 'unreachable')
+    bad = len(results) - ok - unreachable
+    servers = {}
+    for ip, port, state in results:
+        servers.setdefault(str(ip), []).append((str(port), state))
+    html = PING_CSS + '<div class="node-list">'
+    html += (f'<div class="nl-summary"><span><b style="color:#4CAF50">{ok}</b>ok</span>'
+             f'<span><b style="color:#f44336">{bad}</b>not ok</span>'
+             f'<span><b style="color:#9e9e9e">{unreachable}</b>unreachable</span></div>')
+    html += '<div class="ping-grid">'
+    for ip, ports in sorted(servers.items(), key=lambda item: (all(s == 'ok' for _, s in item[1]), item[0])):
+        chips = ''
+        for port, state in sorted(ports, key=lambda p: (len(p[0]), p[0])):
+            if state == 'ok':
+                css, mark, title = 'pn-ok', '✓', 'cluster_state:ok'
+            elif state == 'unreachable':
+                css, mark, title = 'pn-gray', '?', 'unreachable'
+            else:
+                css, mark, title = 'pn-fail', '✕', f'cluster_state:{state}'
+            chips += (f'<span class="nl-chip {css}" title="{sec.esc(title)}"><span class="pn-mark">{mark}</span>{sec.esc(port)}'
+                      + (f'<small>{sec.esc(state)}</small>' if state not in ('ok', 'unreachable') else '') + '</span>')
+        has_problem = any(s != 'ok' for _, s in ports)
+        html += (f'<div class="pn-server{" pn-bad" if has_problem else ""}"><span class="pn-ip">{sec.esc(ip)}</span>'
+                 f'<span class="pn-ports">{chips}</span></div>')
+    if not servers:
+        html += '<span class="nl-none">No active nodes in the node list.</span>'
+    return html + '</div></div>'
+
+
+def memory_rows_wv(nodes, ping=None, query=None):
+    """[{'address', 'role' ('master'/'slave'/'unknown'/'down'), 'used', 'max'}] for the active nodes (bytes; max 0 = no limit)."""
+    ping = ping or pingredisNode
+    query = query or redisCliQuery
+
+    def number(pattern, text):
+        match = re.search(pattern, text or '', re.M)
+        return int(match.group(1)) if match else None
+
+    def work(ip, port):
+        row = {'address': f'{ip}:{port}', 'role': 'down', 'used': None, 'max': None}
+        if not ping(ip, port):
+            return row
+        status, memory = query(ip, port, ['info', 'memory'])
+        used, limit = number(r'^used_memory:(\d+)', memory), number(r'^maxmemory:(\d+)', memory)
+        _, replication = query(ip, port, ['info', 'replication'])
+        role = re.search(r'^role:(\w+)', replication or '', re.M)
+        row.update(role={'master': 'master', 'slave': 'slave'}.get(role.group(1) if role else '', 'unknown'),
+                   used=used, max=limit)
+        return row
+    return _each_active_node(nodes, work)
+
+
+def memory_usage_html_wv(rows):
+    """Compact HTML for Monitor "Memory Usage": one table (masters, replicas, down) and a bar with the master totals."""
+    def usage(row):
+        return (row['used'] / row['max'] * 100) if row['used'] is not None and row['max'] else None
+
+    def colour(percent):
+        return '#4CAF50' if percent < 70 else '#FFC107' if percent < 85 else '#F44336'
+
+    order = {'master': 0, 'slave': 1, 'unknown': 2, 'down': 3}
+    rows = sorted(rows, key=lambda r: (order.get(r['role'], 2), r['address']))
+    masters = [r for r in rows if r['role'] == 'master' and r['used'] is not None]
+    used = sum(r['used'] for r in masters)
+    limit = sum(r['max'] or 0 for r in masters)
+    percent = (used / limit * 100) if limit else None
+    down = sum(1 for r in rows if r['role'] == 'down')
+
+    html = NODE_LIST_CSS + '<div class="node-list">'
+    html += '<div class="nl-summary">'
+    if percent is not None:
+        html += (f'<span><b style="color:{colour(percent)}">{percent:.0f}%</b>of master memory '
+                 f'({human_bytes(used)} / {human_bytes(limit)})</span>')
+    else:
+        html += f'<span><b>{human_bytes(used)}</b>used by masters (no limit set)</span>'
+    html += f'<span><b>{len(rows)}</b>nodes</span><span><b style="color:#f44336">{down}</b>down</span></div>'
+    html += '<table class="nl-table"><tr><th>Node</th><th>Role</th><th class="num">Used</th><th class="num">Max</th><th>Usage</th></tr>'
+    for row in rows:
+        role_class = {'master': 'm', 'slave': 's'}.get(row['role'], 'x')
+        role_text = {'master': 'master', 'slave': 'replica', 'down': 'down'}.get(row['role'], '?')
+        if row['role'] == 'down' or row['used'] is None:
+            html += (f'<tr><td class="mono">{sec.esc(row["address"])}</td><td><span class="nl-role x">{role_text}</span></td>'
+                     f'<td colspan="3" class="nl-none">{"not responding" if row["role"] == "down" else "no memory information"}</td></tr>')
+            continue
+        p = usage(row)
+        meter = (f'<span class="nl-meter"><span style="width:{min(p, 100):.0f}%;background:{colour(p)}"></span></span>'
+                 f'<span style="color:{colour(p)}">{p:.0f}%</span>') if p is not None else '<span class="nl-none">no limit</span>'
+        html += (f'<tr><td class="mono">{sec.esc(row["address"])}</td><td><span class="nl-role {role_class}">{role_text}</span></td>'
+                 f'<td class="num">{human_bytes(row["used"])}</td>'
+                 f'<td class="num">{human_bytes(row["max"]) if row["max"] else "–"}</td><td>{meter}</td></tr>')
+    return html + '</table></div>'
+
+
+def slot_info_html_wv(cluster_nodes_output, check_output):
+    """
+    Compact HTML for Monitor "Slot Info", from CLUSTER NODES and `redis-cli --cluster check`:
+    status chips, one table row per master (slot range, slots, keys, replicas) and the raw check output folded away.
+    """
+    strip = lambda text: re.sub(r'\x1b\[[0-9;]*m', '', str(text or ''))
+    check = strip(check_output)
+    masters, replicas = {}, []
+    for parts in (l.split() for l in str(cluster_nodes_output).strip().split('\n')):
+        if len(parts) < 8 or 'fail' in parts[2] or 'disconnected' in parts[7]:
+            continue
+        if 'master' in parts[2]:
+            masters[parts[0]] = {'id': parts[0], 'address': parts[1].split('@')[0],
+                                 'ranges': ' '.join(p for p in parts[8:] if '-' in p or p.isdigit()), 'keys': None, 'slots': None, 'replicas': []}
+        elif 'slave' in parts[2]:
+            replicas.append((parts[0], parts[1].split('@')[0], parts[3]))
+    for rid, address, master_id in replicas:
+        if master_id in masters:
+            masters[master_id]['replicas'].append((rid, address))
+    for address, short_id, keys, slots in re.findall(r'^(\S+) \((\w+)\.\.\.\) -> (\d+) keys \| (\d+) slots', check, re.M):
+        for master in masters.values():
+            if master['address'] == address:
+                master['keys'], master['slots'] = int(keys), int(slots)
+
+    ok_lines = re.findall(r'^\[OK\] (.+)$', check, re.M)
+    err_lines = re.findall(r'^\[(?:ERR|WARNING)\] (.+)$', check, re.M)
+    total_keys = sum(m['keys'] or 0 for m in masters.values())
+    total_slots = sum(m['slots'] or 0 for m in masters.values())
+
+    def first_slot(master):
+        match = re.match(r'(\d+)', master['ranges'])
+        return int(match.group(1)) if match else 10 ** 6
+
+    html = NODE_LIST_CSS + '<div class="node-list">'
+    html += (f'<div class="nl-summary"><span><b style="color:#2196F3">{len(masters)}</b>masters</span>'
+             f'<span><b style="color:#4CAF50">{len(replicas)}</b>replicas</span>'
+             f'<span><b>{total_slots}</b>slots</span><span><b>{total_keys}</b>keys</span></div>')
+    chips = ''.join(f'<span class="nl-chip ok"><span class="pn-mark" style="color:#4CAF50">✓</span>{sec.esc(t)}</span>' for t in ok_lines
+                    if not re.match(r'\d+ keys in', t))
+    chips += ''.join(f'<span class="nl-chip bad"><span class="pn-mark" style="color:#f44336">✕</span>{sec.esc(t)}</span>' for t in err_lines)
+    if chips:
+        html += f'<div class="nl-status">{chips}</div>'
+    html += '<table class="nl-table"><tr><th>Master</th><th>Slot range</th><th class="num">Slots</th><th class="num">Keys</th><th>Replicas</th><th>ID</th></tr>'
+    for master in sorted(masters.values(), key=lambda m: (first_slot(m), m['address'])):
+        reps = ''.join(f'<span class="nl-chip nl-copy" data-id="{sec.esc(rid)}" title="{sec.esc(rid)} (click to copy)">{sec.esc(addr)}</span> '
+                       for rid, addr in sorted(master['replicas'], key=lambda r: r[1])) or '<span class="nl-none">none</span>'
+        html += (f'<tr><td class="mono">{sec.esc(master["address"])}</td><td class="mono">{sec.esc(master["ranges"]) or "–"}</td>'
+                 f'<td class="num">{"–" if master["slots"] is None else master["slots"]}</td>'
+                 f'<td class="num">{"–" if master["keys"] is None else master["keys"]}</td><td>{reps}</td>'
+                 f'<td><span class="mono nl-copy" data-id="{sec.esc(master["id"])}" title="{sec.esc(master["id"])} (click to copy)">{sec.esc(master["id"][:8])}…</span></td></tr>')
+    html += '</table>'
+    if check.strip():
+        html += f'<details class="nl-raw"><summary>redis-cli cluster check output</summary><pre>{sec.esc(check.strip())}</pre></details>'
+    return html + '</div>'
+
+
+
+def ping_active_nodes_wv(nodes, ping=None):
+    """
+    Ping the active nodes of a node list at the same time (a node that does not answer costs a few seconds,
+    not a few seconds each). Returns [(ip, port, answered)] in node list order.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    ping = ping or pingredisNode
+    active = [(node[0][0], node[1][0]) for node in nodes if node[4]]
+    if not active:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(active))) as pool:
+        answers = list(pool.map(lambda address: bool(ping(address[0], address[1])), active))
+    return [(ip, port, ok) for (ip, port), ok in zip(active, answers)]
+
+
+def ping_nodes_html_wv(ping_results):
+    """
+    Compact HTML for the Monitor "Ping Nodes" section. ping_results is a list of (ip, port, ok).
+    One small card per server with its ports as chips (a check or a cross, not only a colour);
+    servers with a problem come first.
+    """
+    servers = {}
+    for ip, port, ok in ping_results:
+        servers.setdefault(str(ip), []).append((str(port), bool(ok)))
+    ok_count = sum(1 for _, _, ok in ping_results if ok)
+    bad_count = len(ping_results) - ok_count
+
+    html = PING_CSS + '<div class="node-list">'
+    html += (f'<div class="nl-summary"><span><b style="color:#4CAF50">{ok_count}</b>OK</span>'
+             f'<span><b style="color:#f44336">{bad_count}</b>not OK</span>'
+             f'<span><b>{len(servers)}</b>servers</span></div>')
+    html += '<div class="ping-grid">'
+    for ip, ports in sorted(servers.items(), key=lambda item: (all(ok for _, ok in item[1]), item[0])):
+        bad = any(not ok for _, ok in ports)
+        chips = ''.join(
+            f'<span class="nl-chip {"pn-ok" if ok else "pn-fail"}" title="{"OK" if ok else "NOT OK"}">'
+            f'<span class="pn-mark">{"✓" if ok else "✕"}</span>{sec.esc(port)}</span>'
+            for port, ok in sorted(ports, key=lambda p: (len(p[0]), p[0])))
+        html += (f'<div class="pn-server{" pn-bad" if bad else ""}"><span class="pn-ip">{sec.esc(ip)}</span>'
+                 f'<span class="pn-ports">{chips}</span></div>')
+    if not servers:
+        html += '<span class="nl-none">No active nodes in the node list.</span>'
+    return html + '</div></div>'
 
 
 def node_list_html_wv(cluster_nodes_output):

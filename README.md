@@ -34,6 +34,12 @@ webview: ./run.sh
 <img width="799" height="927" alt="image" src="https://github.com/user-attachments/assets/48357446-2c37-4bf2-990a-ffb993447c3a" />
 
 
+## Unreleased
+#### Monitor page
+- *Ping Nodes*, *List Nodes*, *Slot Info*, *Cluster State Info* and *Memory Usage* are compact and load when the section is opened. The old buttons became a *Refresh* button at the top right, on the same line as the counts, with the time of the last update.
+- The nodes are pinged and queried at the same time, so a node that does not answer no longer makes the whole section wait for it.
+- *List Nodes* shows one two-line card per master (replicas as chips, node IDs shortened, full ID on hover and copied on click). *Memory Usage* uses readable units and no longer fails for a node without a memory limit (`maxmemory 0`).
+
 ## Version: 3.4
 #### Update Date				: 13.12.2026
 #### Release Note			: Redis 8 module builds and per-server copy-or-compile, a reworked Cluster Maker (create the cluster as the final step), and security hardening of the web UI and of every command the app runs (validated requests, commands run as argument lists with no local shell, escaped output).
