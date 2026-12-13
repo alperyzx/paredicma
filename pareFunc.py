@@ -667,7 +667,7 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
     redisCliCmd = ''
     cluster_flag = ' -c' if cluster_mode else ''
     if redisPwdAuthentication:
-        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
         redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' ' + redisCmd
     return redisCliCmd
@@ -676,7 +676,7 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
 def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
     redisCliCmd = ''
     if redisPwdAuthentication:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
         redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' ' + redisCmd
     return redisCliCmd
@@ -1414,7 +1414,7 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
     redisCliCmd = ''
     cluster_flag = ' -c' if cluster_mode else ''
     if redisPwdAuthentication:
-        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
         redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' ' + redisCmd
     return redisCliCmd
@@ -1423,7 +1423,7 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
 def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
     redisCliCmd = ''
     if redisPwdAuthentication:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
         redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' ' + redisCmd
     return redisCliCmd
@@ -1626,7 +1626,7 @@ def migrateDataFrom(toIP, toPort, fromIP, fromPORT, fromPWD):
             if pareNode[4]:
                 # print ('Redis configuration will change  will rewrite on Node Number :'+str(nodeNumber)+'  Node IP
                 # :'+nodeIP+'  Node Port :'+portNumber )
-                os.system(redisConnectCmd(nodeIP, portNumber, ' CONFIG SET requirepass ' + redisPwd))
+                os.system(redisConnectCmd(nodeIP, portNumber, ' CONFIG SET requirepass ' + shlex.quote(str(redisPwd))))
 
 
 												   
@@ -2281,6 +2281,11 @@ def _syncDir(src, dest, delete=False):
     return subprocess.getstatusoutput(cmd)
 
 
+def _validRedisVersion(version):
+    """A Redis version string safe to use in file names and shell commands (e.g. 8.0.2 or 8.0-rc1)."""
+    return isinstance(version, str) and re.fullmatch(r'[0-9][A-Za-z0-9._-]{0,30}', version) is not None
+
+
 def buildAndPublishRedis(tarPath, version, withModules=None, afterBuild=None):
     """
     Extract tarPath in a temporary build area, build Redis there and copy the finished tree to
@@ -2290,6 +2295,8 @@ def buildAndPublishRedis(tarPath, version, withModules=None, afterBuild=None):
     Returns {'ok': bool, 'step': 'extract'|'compile'|'test'|'copy'|'done', 'message': str,
              'output': str, 'target': str}
     """
+    if not _validRedisVersion(version):
+        return {'ok': False, 'step': 'extract', 'message': 'Invalid Redis version', 'output': '', 'target': ''}
     target = redisBuiltTree(version)
     with redisBuildArea() as stage:
         extractStatus, extractOutput = subprocess.getstatusoutput(
@@ -2468,6 +2475,10 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion, withModu
         if not modPrereq['ok']:
             logWrite(pareLogFile, bcolors.FAIL + f' ::{serverIP}:: ' + modPrereq['message'] + bcolors.ENDC)
             return False
+
+    if not _validRedisVersion(redisCurrentVersion) or not re.fullmatch(r'[A-Za-z0-9.-]{1,253}', str(serverIP)):
+        logWrite(pareLogFile, bcolors.FAIL + ' !!! Invalid server address or Redis version, compile refused !!!' + bcolors.ENDC)
+        return False
 
     # Check if tar file exists locally (tarball directory first, then the working directory)
     tarPath = findRedisTarball(redisTarFileName)

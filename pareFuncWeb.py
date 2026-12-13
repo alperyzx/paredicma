@@ -299,7 +299,7 @@ def slotInfo_wv(nodeIP, portNumber):
             # Get cluster check information for slots, keys and replicas
             clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
             if redisPwdAuthentication == 'on':
-                clusterString += f" -a {redisPwd}"
+                clusterString += f" -a {shlex.quote(str(redisPwd))}"
 
             check_output = subprocess.check_output(clusterString, shell=True).decode()
 
@@ -2047,7 +2047,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             # Verify node IDs exist in the cluster
             node_check_cmd = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
             if redisPwdAuthentication == 'on':
-                node_check_cmd += f" -a {redisPwd}"
+                node_check_cmd += f" -a {shlex.quote(str(redisPwd))}"
 
             try:
                 nodes_output = subprocess.check_output(node_check_cmd, shell=True).decode()
@@ -2147,7 +2147,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
             # Get cluster check information for slots, keys and replicas
             clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
             if redisPwdAuthentication == 'on':
-                clusterString += f" -a {redisPwd}"
+                clusterString += f" -a {shlex.quote(str(redisPwd))}"
 
             check_output = subprocess.check_output(clusterString, shell=True).decode()
 
@@ -4589,7 +4589,7 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
             cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_string} --cluster-replicas {replication_number} --cluster-yes"
         
         if redisPwdAuthentication == 'on':
-            cluster_string += f' -a {redisPwd}'
+            cluster_string += f' -a {shlex.quote(str(redisPwd))}'
         
         logWrite(pareLogFile, f':: Cluster create string: {cluster_string}')
         
