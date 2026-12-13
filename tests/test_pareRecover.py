@@ -1,0 +1,590 @@
+import ast
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import pareRecover as rec  # noqa: E402
+
+ID1, ID2, ID3 = 'a' * 40, 'b' * 40, 'c' * 40
+
+CLUSTER_NODES = f'''{ID1} 10.0.0.1:7001@17001 myself,master - 0 0 1 connected 0-5460
+{ID2} 10.0.0.2:7001@17001,host2 master - 0 1700000000 2 connected 5461-10922
+{ID3} 10.0.0.2:7002@17002 slave {ID2} 0 1700000001 2 connected
+'''
+
+INFO = '''# Server
+redis_version:7.4.2
+executable:/data/alper/.reBin/redis-7.4.2/src/redis-server
+config_file:/data/alper/projects/demo/conf/node{n}/redisN{n}_P{port}.conf
+process_id:1234
+# Cluster
+cluster_enabled:1
+'''
+
+
+def node(n, host, port, maxmemory='52428800', **config):
+    base = {'dir': '/data/alper/projects/demo',   # Redis reports dir without a trailing slash
+            'cluster-config-file': f'/data/alper/projects/demo/conf/node{n}/node{n}_P{port}.conf', 'logfile': f'/data/alper/projects/demo/log/redisN{n}_P{port}.log',
+            'pidfile': f'/var/run/redisN{n}_P{port}.pid', 'unixsocket': f'/tmp/redisN{n}_P{port}.sock',
+            'maxmemory': maxmemory, 'appendonly': 'yes', 'appendfsync': 'everysec',
+            'save': '3600 1000 1800 10000', 'cluster-node-timeout': '5000',
+            'cluster-replica-validity-factor': '0', 'cluster-migration-barrier': '1',
+            'slowlog-log-slower-than': '1000', 'slowlog-max-len': '10', 'latency-monitor-threshold': '100'}
+    base.update(config)
+    info = rec.parse_info(INFO.format(n=n, port=port))
+    return {'id': 'x' * 40, 'host': host, 'port': str(port), 'flags': ['master'], 'number': n,
+            'info': info, 'config': base}
+
+
+def discovery(*nodes):
+    return {'seed': 'x', 'nodes': list(nodes)}
+
+
+class Parsers(unittest.TestCase):
+    def test_cluster_nodes(self):
+        nodes = rec.parse_cluster_nodes(CLUSTER_NODES)
+        self.assertEqual([(n['host'], n['port']) for n in nodes],
+                         [('10.0.0.1', '7001'), ('10.0.0.2', '7001'), ('10.0.0.2', '7002')])
+        self.assertEqual(nodes[2]['master_id'], ID2)
+        self.assertEqual(nodes[0]['master_id'], '')
+
+    def test_empty_address_uses_seed(self):
+        nodes = rec.parse_cluster_nodes(f'{ID1} :7001@17001 myself,master - 0 0 1 connected 0-16383\n', '10.9.9.9')
+        self.assertEqual(nodes[0]['host'], '10.9.9.9')
+
+    def test_noaddr_and_bad_values_rejected(self):
+        with self.assertRaises(rec.RecoverError):
+            rec.parse_cluster_nodes(f'{ID1} :0@0 noaddr,master - 0 0 1 disconnected\n')
+        with self.assertRaises(rec.sec.InputError):
+            rec.parse_cluster_nodes(f'{ID1} $(id):7001@1 master - 0 0 1 connected\n')
+
+    def test_config_get_keeps_empty_values(self):
+        self.assertEqual(rec.parse_config_get('dir\n/x\nlogfile\n\nsave\n3600 1'),
+                         {'dir': '/x', 'logfile': '', 'save': '3600 1'})
+        with self.assertRaises(rec.RecoverError):
+            rec.parse_config_get('dir\n/x\nlogfile')
+
+    def test_human_memory(self):
+        self.assertEqual(rec.human_memory('52428800'), '50mb')
+        self.assertEqual(rec.human_memory('2147483648'), '2gb')
+        self.assertEqual(rec.human_memory('0'), '0')
+        self.assertEqual(rec.human_memory('1000'), '1000')
+        with self.assertRaises(rec.RecoverError):
+            rec.human_memory('1mb; rm')
+
+
+class Checked(unittest.TestCase):
+    def test_authentication_failures_are_named(self):
+        for output in ('AUTH failed: WRONGPASS invalid username-password pair or user is disabled.',
+                       'NOAUTH Authentication required.'):
+            with self.assertRaisesRegex(rec.RecoverError, 'authentication failed'):
+                rec._checked(0, output, 'node')
+
+    def test_other_errors_and_good_output(self):
+        with self.assertRaisesRegex(rec.RecoverError, 'Could not connect'):
+            rec._checked(1, 'Could not connect to Redis at 1.2.3.4:7001: refused', 'node')
+        with self.assertRaises(rec.RecoverError):
+            rec._checked(0, '', 'node')
+        self.assertEqual(rec._checked(0, 'dir\n/x', 'node'), 'dir\n/x')
+
+
+class PreFlight(unittest.TestCase):
+    """The pre-flight script runs for real (locally) against directories built in a temp dir."""
+
+    def setUp(self):
+        import tempfile
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        r = self.root
+        for d in ('data/appendonlydir', 'conf', 'log', 'pid', 'sock'):
+            os.makedirs(f'{r}/{d}')
+        self.write(f'{r}/data/dumpN1_P7001.rdb', 'x' * 100)
+        self.write(f'{r}/data/appendonlydir/appendonlyN1_P7001.aof.manifest', 'm')
+        self.write(f'{r}/redis-server', '#!/bin/sh\n')
+        os.chmod(f'{r}/redis-server', 0o755)
+        self.node = node(1, '127.0.0.1', 7001, dir=f'{r}/data', logfile=f'{r}/log/n.log', pidfile=f'{r}/pid/n.pid',
+                         unixsocket=f'{r}/sock/n.sock', dbfilename='dumpN1_P7001.rdb', appendfilename='appendonlyN1_P7001.aof',
+                         appenddirname='appendonlydir', **{'cluster-config-file': f'{r}/conf/node1/node1_P7001.conf'})
+        self.node['info'].update(executable=f'{r}/redis-server', process_id=str(os.getpid()))
+        self.runner = rec.Runner(os.environ.get('USER') or 'nobody')
+
+    @staticmethod
+    def write(path, text):
+        with open(path, 'w') as f:
+            f.write(text)
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def states(self):
+        return {name: (state, detail) for name, state, detail in rec.check_node(self.node, self.runner)}
+
+    def test_a_healthy_node_passes(self):
+        got = self.states()
+        self.assertEqual([k for k, (s, _) in got.items() if s == 'fail'], [], got)
+        self.assertEqual(got['dir.conf'][0], 'ok')
+        self.assertIn('will be created', got['dir.conf'][1])           # node1/ does not exist yet
+        self.assertIn('100 bytes', got['data.rdb'][1])
+
+    def test_a_process_of_another_user_fails(self):
+        self.node['info']['process_id'] = '1'                          # init/launchd runs as root
+        self.assertEqual(self.states()['process'][0], 'fail')
+
+    def test_a_missing_process_fails(self):
+        self.node['info']['process_id'] = '999999'
+        self.assertIn('not found', self.states()['process'][1])
+
+    def test_missing_data_dir_and_files_fail(self):
+        import shutil
+        shutil.rmtree(f'{self.root}/data/appendonlydir')
+        os.remove(f'{self.root}/data/dumpN1_P7001.rdb')
+        got = self.states()
+        self.assertEqual(got['data.aof'][0], 'fail')
+        self.assertEqual(got['data.manifest'][0], 'fail')
+        self.assertEqual(got['data.rdb'][0], 'warn')                   # never saved is not fatal
+
+    def test_unwritable_directories(self):
+        if os.geteuid() == 0:
+            self.skipTest('root can write everywhere')
+        os.chmod(f'{self.root}/log', 0o500)
+        os.chmod(f'{self.root}/pid', 0o500)
+        try:
+            got = self.states()
+        finally:
+            os.chmod(f'{self.root}/log', 0o700)
+            os.chmod(f'{self.root}/pid', 0o700)
+        self.assertEqual(got['dir.log'][0], 'fail')
+        self.assertEqual(got['dir.pid'][0], 'warn')                    # a failed pidfile is not fatal for Redis
+
+    def test_data_on_another_disk_through_symlinks(self):
+        # the only way to keep rdb and aof elsewhere: symlinks inside dir (Redis takes one dir, no paths in the names)
+        import shutil
+        other = f'{self.root}/disk2'
+        os.makedirs(other)
+        shutil.move(f'{self.root}/data/appendonlydir', f'{other}/appendonlydir')
+        os.symlink(f'{other}/appendonlydir', f'{self.root}/data/appendonlydir')
+        shutil.move(f'{self.root}/data/dumpN1_P7001.rdb', f'{other}/dump.rdb')
+        os.symlink(f'{other}/dump.rdb', f'{self.root}/data/dumpN1_P7001.rdb')
+        self.write(f'{other}/appendonlydir/big.aof', 'x' * 300000)
+        got = self.states()
+        self.assertEqual([k for k, (s, _) in got.items() if s == 'fail'], [], got)
+        self.assertEqual(got['data.aof'][0], 'ok')
+        self.assertEqual(got['data.manifest'][0], 'ok')
+        used = int(got['disk'][1].split('data ')[1].rstrip('KB'))
+        self.assertGreaterEqual(used, 300)                          # du followed the links: 300 KB of data counted
+
+    def test_binary_and_existing_config(self):
+        os.chmod(f'{self.root}/redis-server', 0o644)
+        os.makedirs(f'{self.root}/conf/node1')
+        self.write(f'{self.root}/conf/node1/redisN1_P7001.conf', 'x')
+        got = self.states()
+        self.assertEqual(got['binary'][0], 'fail')
+        self.assertEqual(got['config'][0], 'warn')
+
+    def test_unreachable_server_is_one_failed_check(self):
+        self.node['host'] = '192.0.2.1'                                # TEST-NET, nothing answers
+        runner = rec.Runner('alper')
+        runner.run = lambda host, script, **k: (255, 'ssh: connect to host 192.0.2.1 port 22: Connection timed out')
+        got = rec.check_node(self.node, runner)
+        self.assertEqual(got, [('ssh', 'fail', 'ssh: connect to host 192.0.2.1 port 22: Connection timed out')])
+
+    def test_hostile_file_names_are_rejected(self):
+        self.node['config']['dbfilename'] = 'x"; touch /tmp/pwned; "'
+        with self.assertRaises(rec.RecoverError):
+            rec.check_node(self.node, self.runner)
+
+    def test_the_script_changes_nothing(self):
+        before = sorted(os.listdir(self.root))
+        self.states()
+        self.assertEqual(sorted(os.listdir(self.root)), before)
+        self.assertFalse(os.path.exists(f'{self.root}/conf/node1'))
+
+
+class RunnerInput(unittest.TestCase):
+    def test_a_command_without_input_does_not_read_the_terminal(self):
+        import subprocess as sp
+        import sys
+        code = ("import sys; sys.path.insert(0, %r); import pareRecover as r; "
+                "print(r.Runner('x').run('127.0.0.1', 'cat; echo after')); print(repr(sys.stdin.readline()))"
+                % os.path.join(os.path.dirname(__file__), '..'))
+        out = sp.run([sys.executable, '-c', code], input='typed by the user\n', stdout=sp.PIPE, universal_newlines=True).stdout
+        self.assertIn("(0, 'after')", out)                          # cat saw an empty stdin
+        self.assertIn("'typed by the user\\n'", out)                 # and the user's line is still there
+
+
+class RefreshProcessIds(unittest.TestCase):
+    def test_a_restarted_node_gets_its_current_process_id(self):
+        d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001), node(3, '10.0.0.3', 7001))
+        saved = rec.redis_query
+
+        def fake(host, port, args, password=None, redis_cli='redis-cli', **k):
+            if host == '10.0.0.3':
+                return 1, 'Could not connect'
+            return 0, '# Server\nprocess_id:' + ('555' if host == '10.0.0.1' else 'junk') + '\n'
+        rec.redis_query = fake
+        try:
+            rec.refresh_process_ids(d, 'pw')
+        finally:
+            rec.redis_query = saved
+        pids = [n['info']['process_id'] for n in d['nodes']]
+        self.assertEqual(pids, ['555', '1234', '1234'])             # updated; junk and unreachable keep the saved one
+
+
+class RenamedCommands(unittest.TestCase):
+    def setUp(self):
+        self.saved = (rec.redis_query, dict(rec.COMMAND_NAMES))
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        rec.redis_query = self.saved[0]
+        rec.COMMAND_NAMES.clear()
+        rec.COMMAND_NAMES.update(self.saved[1])
+
+    def fake_cluster(self, unavailable=(), names=None):
+        """redis_query for a node where `unavailable` standard names do not work and names maps a new name -> command."""
+        names = names or {}
+
+        def fake(host, port, args, password=None, redis_cli='redis-cli', **k):
+            args = [str(a) for a in args]
+            if args[:2] == ['COMMAND', 'INFO']:
+                name = args[2]
+                if name in names:
+                    return 0, names[name].lower() + '\n1\nwrite'
+                known = {c for c in rec.PROBED}
+                return 0, ('' if name.upper() in unavailable or name.upper() not in known
+                           else name.lower() + '\n-1\nwrite')
+            return 1, 'ERR'
+        return fake
+
+    def test_rename_values_are_validated(self):
+        self.assertEqual(rec.parse_rename_args(['config=cfgx', 'DEBUG=']), {'CONFIG': 'cfgx', 'DEBUG': ''})
+        for bad in ('FLUSHALL=x"; shutdown', 'FLUSHALL=a b', 'FLUSHALL=ünï', 'x;id=abc', 'FLUSHALL', 'F=' + 'a' * 65):
+            with self.assertRaises(rec.RecoverError, msg=bad):
+                rec.parse_rename_args([bad])
+        self.assertEqual(rec.rename_line('flushall', 'xabc_1'), 'rename-command FLUSHALL "xabc_1"')
+        self.assertEqual(rec.parse_renames(['rename-command FLUSHALL "xabc"', 'rename-command DEBUG ""']),
+                         {'FLUSHALL': 'xabc', 'DEBUG': ''})
+
+    def test_availability_and_candidate_names(self):
+        rec.redis_query = self.fake_cluster(unavailable=('FLUSHALL',), names={'faold': 'flushall'})
+        self.assertTrue(rec.command_available('h', '1', 'KEYS', 'pw'))
+        self.assertFalse(rec.command_available('h', '1', 'FLUSHALL', 'pw'))
+        self.assertTrue(rec.name_works('h', '1', 'FLUSHALL', 'faold', 'pw'))
+        self.assertFalse(rec.name_works('h', '1', 'FLUSHALL', 'nope', 'pw'))
+        self.assertFalse(rec.name_works('h', '1', 'KEYS', 'faold', 'pw'))        # a name of another command
+        self.assertFalse(rec.name_works('h', '1', 'FLUSHALL', '', 'pw'))
+        rec.redis_query = lambda *a, **k: (0, 'WRONGPASS invalid username-password pair')
+        with self.assertRaises(rec.RecoverError):
+            rec.command_available('h', '1', 'KEYS', 'pw')
+        rec.redis_query = lambda *a, **k: (0, "ERR unknown command 'command'")
+        self.assertIsNone(rec.command_available('h', '1', 'KEYS', 'pw'))         # COMMAND itself renamed: cannot tell
+
+    def test_classification(self):
+        avail = {c: True for c in rec.PROBED}
+        avail.update(FLUSHALL=False, DEBUG=False, CONFIG=False)
+        works = lambda cmd, name: (cmd, name) in {('FLUSHALL', 'faold'), ('CONFIG', 'cfgx')}
+        rows = {r['cmd']: r for r in rec.classify_renames(
+            {'FLUSHALL': 'faold', 'CONFIG': 'newcfg', 'DEBUG': '', 'KEYS': 'k2', 'SET': 'myset'}, avail, works)}
+        self.assertEqual(rows['FLUSHALL']['status'], 'verified')                 # the live node already behaves so
+        self.assertEqual(rows['DEBUG']['status'], 'verified')                    # disabled live, disabled in the config
+        self.assertEqual(rows['CONFIG']['status'], 'change')                     # a new name for CONFIG
+        self.assertFalse(rows['CONFIG']['blocking'])                             # CONFIG is not stored anywhere
+        self.assertEqual(rows['KEYS']['status'], 'change')                       # live KEYS is not renamed
+        self.assertEqual(rows['SET']['status'], 'unchecked')
+        rows = {r['cmd']: r for r in rec.classify_renames({}, avail, works)}
+        self.assertEqual({c: r['status'] for c, r in rows.items()},
+                         {'FLUSHALL': 'reenable', 'DEBUG': 'reenable', 'CONFIG': 'reenable'})
+        self.assertTrue(rows['FLUSHALL']['blocking'])
+        self.assertFalse(rows['DEBUG']['blocking'])
+        rows = rec.classify_renames({'FLUSHALL': 'zzz'}, avail, works)
+        self.assertTrue([r for r in rows if r['cmd'] == 'FLUSHALL'][0]['blocking'])       # a changed propagated name
+        self.assertEqual(rec.classify_renames({}, {c: None for c in rec.PROBED}, works), [])     # nothing can be told
+
+    def test_detection_and_proposals(self):
+        rec.redis_query = self.fake_cluster(unavailable=('FLUSHALL', 'DEBUG'))
+        d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
+        found = rec.detect_renames(d, 'pw')
+        self.assertEqual(len(found['FLUSHALL']['missing']), 2)
+        self.assertEqual(found['KEYS']['missing'], [])
+        proposed = rec.suggest_renames(found, known={'DEBUG'})
+        self.assertEqual(list(proposed), ['FLUSHALL'])                           # DEBUG is already known
+        self.assertRegex(proposed['FLUSHALL'], r'x[0-9a-f]{16}')
+        self.assertNotEqual(proposed['FLUSHALL'], rec.suggest_renames(found, set())['FLUSHALL'])    # random each time
+        found['KEYS'] = {'missing': ['10.0.0.1:7001'], 'present': ['10.0.0.2:7001']}
+        self.assertNotIn('KEYS', rec.suggest_renames(found, set()))               # nodes disagree: nothing is proposed
+
+    def test_supplied_names_are_verified_on_every_node(self):
+        rec.redis_query = self.fake_cluster(unavailable=('FLUSHALL', 'DEBUG'), names={'faold': 'flushall'})
+        d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
+        self.assertEqual(rec.verify_supplied(d, {'FLUSHALL': 'faold', 'DEBUG': ''}, 'pw'), [])
+        self.assertEqual(len(rec.verify_supplied(d, {'FLUSHALL': 'wrong'}, 'pw')), 2)
+        self.assertEqual(len(rec.verify_supplied(d, {'KEYS': ''}, 'pw')), 2)      # KEYS works, so it is not disabled
+
+    def test_a_renamed_command_word_is_used_for_queries(self):
+        import subprocess as sp
+        seen = []
+
+        class Done:
+            stdout, returncode = 'OK', 0
+        real = sp.run
+        sp.run = lambda argv, **k: seen.append(argv) or Done()
+        try:
+            rec.COMMAND_NAMES.update({'CONFIG': 'cfgx'})
+            rec.redis_query = self.saved[0]
+            rec.redis_query('127.0.0.1', '7001', ['CONFIG', 'GET', 'dir'], 'pw')
+            rec.redis_query('127.0.0.1', '7001', ['config', 'get', 'dir'], 'pw')
+            rec.redis_query('127.0.0.1', '7001', ['INFO'], 'pw')
+        finally:
+            sp.run = real
+        self.assertEqual([a[5] for a in seen], ['cfgx', 'cfgx', 'INFO'])
+        self.assertEqual(seen[0][6:], ['GET', 'dir'])
+
+    def test_unknown_command_error_points_to_rename(self):
+        with self.assertRaisesRegex(rec.RecoverError, '--rename'):
+            rec._checked(0, "ERR unknown command 'CONFIG', with args beginning with: 'GET'", 'node')
+
+    def test_renames_file_and_live_names(self):
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        rec.save_renames({'CONFIG': {'name': 'cfgx', 'live': True}, 'FLUSHALL': {'name': 'xnew', 'live': False}}, d)
+        self.assertEqual(oct(os.stat(f'{d}/renames.json').st_mode & 0o777), '0o600')
+        loaded = rec.load_renames(d)
+        self.assertEqual(loaded['FLUSHALL'], {'name': 'xnew', 'live': False})
+        rec.use_live_names(loaded)
+        self.assertEqual(rec.COMMAND_NAMES, {'CONFIG': 'cfgx'})                  # a proposed name is not live yet
+        self.assertEqual(rec.load_renames(d + '/nothing'), {})
+
+    def test_generated_config_carries_the_rename_lines(self):
+        s = rec.derive_settings(discovery(node(1, '10.0.0.1', 7001)), 'alper', '',
+                                renames={'FLUSHALL': 'faold', 'DEBUG': ''})
+        self.assertIn('rename-command DEBUG ""\nrename-command FLUSHALL "faold"', s['redisParameters'])
+        with self.assertRaises(rec.RecoverError):
+            rec.derive_settings(discovery(node(1, '10.0.0.1', 7001)), 'alper', '', renames={'FLUSHALL': 'x"\nshutdown'})
+
+
+class OneProbePerServer(unittest.TestCase):
+    def test_a_server_that_cannot_be_reached_is_tried_once_not_once_per_node(self):
+        nodes = [node(i, '192.0.2.7', 7000 + i) for i in range(1, 7)]
+        calls = []
+        runner = rec.Runner('alper')
+
+        def refuse(host, script, **kwargs):
+            calls.append(host)
+            return 255, 'alper@192.0.2.7: Permission denied (publickey).'
+        runner.run = refuse
+        report = rec.check_all(discovery(*nodes), runner)
+        self.assertEqual(calls, ['192.0.2.7'])                       # one login attempt for six nodes
+        self.assertEqual(len(report), 6)
+        self.assertTrue(all(r == [('ssh', 'fail', 'alper@192.0.2.7: Permission denied (publickey).')] for r in report.values()))
+        self.assertTrue(rec.check_failed(report))
+
+
+class PlanAndApply(unittest.TestCase):
+    TEXT = """#######This config file was generated by paredicma#######
+bind 10.0.0.1
+port 7001
+dir "/data/demo/"
+logfile "/data/demo/log/redisN1_P7001.log"
+dbfilename  "dumpN1_P7001.rdb"
+save 3600 1000
+save 1800 10000
+appendonly yes
+appendfilename  "appendonlyN1_P7001.aof"
+appendfsync everysec
+cluster-enabled yes
+cluster-node-timeout 5000
+maxmemory 50mb
+requirepass "secret"
+masterauth "secret"
+rename-command FLUSHALL "xyz"
+daemonize yes
+"""
+    LIVE = {'bind': '10.0.0.1', 'port': '7001', 'dir': '/data/demo', 'logfile': '/data/demo/log/redisN1_P7001.log',
+            'dbfilename': 'dumpN1_P7001.rdb', 'save': '3600 1000 1800 10000', 'appendonly': 'yes',
+            'appendfilename': 'appendonlyN1_P7001.aof', 'appendfsync': 'everysec', 'cluster-enabled': 'yes',
+            'cluster-node-timeout': '5000', 'maxmemory': '52428800', 'requirepass': 'secret', 'masterauth': 'secret'}
+
+    def test_parse_conf(self):
+        values, renames = rec.parse_conf(self.TEXT)
+        self.assertEqual(values['dir'], '/data/demo/')
+        self.assertEqual(values['save'], '3600 1000 1800 10000')
+        self.assertEqual(values['dbfilename'], 'dumpN1_P7001.rdb')
+        self.assertEqual(renames, ['rename-command FLUSHALL "xyz"'])
+
+    def test_identical_settings_in_other_spellings_match(self):
+        self.assertEqual(rec.compare_with_live(self.TEXT, self.LIVE), [])         # 50mb == 52428800, dir slash, save pairs
+
+    def test_a_different_data_file_name_or_limit_is_reported(self):
+        live = dict(self.LIVE, dbfilename='dump.rdb', maxmemory='1073741824', appendfilename='other.aof')
+        keys = [k for k, _, _ in rec.compare_with_live(self.TEXT, live)]
+        self.assertEqual(sorted(keys), ['appendfilename', 'dbfilename', 'maxmemory'])
+
+    def test_a_different_password_is_reported_but_never_shown(self):
+        diffs = rec.compare_with_live(self.TEXT, dict(self.LIVE, requirepass='other', masterauth='other'))
+        self.assertEqual(sorted(k for k, _, _ in diffs), ['masterauth', 'requirepass'])
+        self.assertNotIn('secret', repr(diffs))
+        self.assertNotIn('other', repr(diffs))
+
+    def test_a_custom_data_setting_the_template_does_not_write_is_caught(self):
+        # Redis 8.4.8: a node with appenddirname "aofdata" restarted with a config that says nothing loads 0 keys
+        live = dict(self.LIVE, appenddirname='aofdata')
+        self.assertEqual(rec.compare_with_live(self.TEXT, live), [('appenddirname', '(not set: default appendonlydir)', 'aofdata')])
+        self.assertEqual(rec.compare_with_live(self.TEXT, dict(self.LIVE, appenddirname='appendonlydir')), [])
+        self.assertEqual(rec.compare_with_live(self.TEXT, self.LIVE), [])          # an older Redis has no such setting
+        fixed = self.TEXT + 'appenddirname "aofdata"\n'                          # the user adds it to redisParameters
+        self.assertEqual(rec.compare_with_live(fixed, live), [])
+
+    def test_aof_switched_on_in_redis_but_not_in_the_config(self):
+        text = self.TEXT.replace('appendonly yes\n', '')
+        self.assertEqual([k for k, _, _ in rec.compare_with_live(text, self.LIVE)], ['appendonly'])
+
+    def test_node_list_must_match_the_cluster(self):
+        d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
+        matched, problems = rec.expected_nodes([('10.0.0.1', '7001', '50mb', True), ('10.0.0.2', '7001', '50mb', True)], d)
+        self.assertEqual((len(matched), problems), (2, []))
+        _, problems = rec.expected_nodes([('10.0.0.2', '7001', '50mb', True), ('10.0.0.1', '7001', '50mb', True)], d)
+        self.assertEqual(len(problems), 2)                                        # numbers swapped
+        _, problems = rec.expected_nodes([('10.0.0.1', '7001', '50mb', True)], d)
+        self.assertIn('does not', problems[0])
+        _, problems = rec.expected_nodes([('10.0.0.1', '7001', '50mb', True), ('10.0.0.9', '7001', '50mb', True)], d)
+        self.assertEqual(len(problems), 2)
+
+    def test_install_script_is_validated(self):
+        with self.assertRaises(rec.RecoverError):
+            rec.write_script('/data/conf/node1/x.conf', '2026; id')
+        with self.assertRaises(rec.RecoverError):
+            rec.write_script('/data/conf/x"; id; "', '20261213101010')
+
+    def test_apply_node_installs_backs_up_and_checks_the_result(self):
+        import hashlib
+        import tempfile
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, root, True)
+        n = node(1, '127.0.0.1', 7001, **{'cluster-config-file': f'{root}/conf/node1/node1_P7001.conf', 'dir': root + '/data'})
+        n['info']['config_file'] = f'{root}/conf/node1/redisN1_P7001.conf'
+        n['info']['executable'] = '/x/redis-7.4.2/src/redis-server'
+        item = {'node': n, 'text': self.TEXT}
+        runner = rec.Runner('x')
+        saved = rec.redis_query
+        rec.redis_query = lambda *a, **k: (0, 'OK')
+        try:
+            first = rec.apply_node(item, runner, 'pw', 'redis-cli', '20261213101010')
+            self.assertEqual([(s, st) for s, st, _ in first], [('config', 'ok'), ('mode', 'ok'), ('nodes.conf', 'ok')])
+            path = f'{root}/conf/node1/redisN1_P7001.conf'
+            self.assertEqual(oct(os.stat(path).st_mode & 0o777), '0o600')
+            with open(path) as f:
+                self.assertEqual(hashlib.sha256(f.read().encode()).hexdigest(), hashlib.sha256((self.TEXT + '\n').encode()).hexdigest())
+            second = rec.apply_node(dict(item, text=self.TEXT + '# changed\n'), runner, 'pw', 'redis-cli', '20261213101011')
+            self.assertEqual(second[0][0], 'backup')                              # the existing file was kept
+            self.assertTrue(os.path.exists(path + '.bak.20261213101011'))
+            with open(path + '.bak.20261213101011') as f:
+                self.assertEqual(f.read(), self.TEXT + '\n')
+            self.assertFalse(os.path.exists(path + '.tmp'))
+        finally:
+            rec.redis_query = saved
+
+
+class Analysis(unittest.TestCase):
+    def test_standard_layout_ok(self):
+        problems, warnings = rec.analyse(discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001)))
+        self.assertEqual((problems, warnings), ([], []))
+
+    def test_a_custom_aof_directory_is_warned_about_early(self):
+        problems, warnings = rec.analyse(discovery(node(1, '10.0.0.1', 7001, appenddirname='aofdata')))
+        self.assertEqual(problems, [])
+        self.assertIn('appenddirname aofdata', warnings[0])
+        self.assertEqual(rec.analyse(discovery(node(1, '10.0.0.1', 7001, appenddirname='appendonlydir')))[1], [])
+
+    def test_other_layout_is_a_problem(self):
+        n = node(1, '10.0.0.1', 7001)
+        n['number'] = None
+        n['info']['config_file'] = '/etc/redis/7001.conf'
+        problems, _ = rec.analyse(discovery(n))
+        self.assertIn('/etc/redis/7001.conf', problems[0])
+
+    def test_unreadable_node_and_gap(self):
+        bad = {'host': '10.0.0.3', 'port': '7001', 'error': 'NOAUTH', 'number': None}
+        self.assertIn('cannot be read', rec.analyse(discovery(node(1, '10.0.0.1', 7001), bad))[0][0])
+        _, warnings = rec.analyse(discovery(node(1, '10.0.0.1', 7001), node(3, '10.0.0.2', 7001)))
+        self.assertIn('inactive', warnings[0])
+
+    def test_duplicate_numbers(self):
+        problems, _ = rec.analyse(discovery(node(1, '10.0.0.1', 7001), node(1, '10.0.0.2', 7001)))
+        self.assertIn('same node number', problems[0])
+
+
+class Generate(unittest.TestCase):
+    def setUp(self):
+        self.d = discovery(node(2, '10.0.0.2', 7001), node(1, '10.0.0.1', 7001))
+
+    def test_settings_come_from_the_live_nodes(self):
+        s = rec.derive_settings(self.d, 'alper', 'secret', manager_ip='10.0.0.9')
+        self.assertEqual(s['projectName'], 'demo')
+        self.assertEqual(s['redisVersion'], '7.4.2')
+        self.assertEqual(s['redisDataDir'], '/data/alper/projects/demo/')
+        self.assertEqual(s['redisConfigDir'], '/data/alper/projects/demo/conf/')
+        self.assertEqual(s['redisLogDir'], '/data/alper/projects/demo/log/')
+        self.assertEqual(s['redisBinaryDir'], '/data/alper/.reBin/redis-7.4.2/')
+        self.assertEqual(s['redisBinaryBase'], '/data/alper/.reBin/')
+        self.assertEqual(s['pidFileDir'], '/var/run/')
+        self.assertEqual(s['rdbValue'], 'save 3600 1000\nsave 1800 10000')
+        self.assertEqual((s['rdb'], s['aof'], s['redisCluster'], s['maxMemory']), ('on', 'on', 'on', 'on'))
+        self.assertEqual(s['clusterNodeTimeout'], 'cluster-node-timeout 5000')
+        self.assertEqual(s['clusterParameters'], 'cluster-replica-validity-factor 0\ncluster-migration-barrier 1')
+        # sorted by node number
+        self.assertEqual([e[0][0] for e in s['pareNodes']], ['10.0.0.1', '10.0.0.2'])
+        self.assertEqual(s['pareNodes'][0], [['10.0.0.1'], ['7001'], [''], ['50mb'], True])
+
+    def test_rendered_files_are_valid_python_with_the_same_values(self):
+        s = rec.derive_settings(self.d, 'alper', 'secret', manager_ip='10.0.0.9')
+        text =rec.render_pare_config(s, '# ─── AI Configuration ───\naiProvider = "ollama"\n')
+        tree = ast.parse(text.replace('from pareNodeList import *', ''))
+        values = {t.targets[0].id: ast.literal_eval(t.value) for t in tree.body
+                  if isinstance(t, ast.Assign) and isinstance(t.targets[0], ast.Name) and isinstance(t.value, (ast.Constant,))}
+        self.assertEqual(values['redisPwd'], 'secret')
+        self.assertEqual(values['redisVersion'], '7.4.2')
+        self.assertIn('aiProvider = "ollama"', text)
+        nodes_ns = {}
+        exec(rec.render_node_list(s['pareNodes']), nodes_ns)
+        self.assertEqual(nodes_ns['pareNodes'], s['pareNodes'])
+
+    def test_dir_is_the_real_path_and_the_rest_keeps_its_configured_spelling(self):
+        # /data is a symlink to /mnt/disk1/data: Redis reports dir resolved, cluster-config-file as configured
+        n = node(1, '10.0.0.1', 7001, dir='/mnt/disk1/data/alper/projects/demo')
+        n['info']['config_file'] = '/mnt/disk1/data/alper/projects/demo/conf/node1/redisN1_P7001.conf'
+        s = rec.derive_settings(discovery(n), 'alper', '')
+        self.assertEqual(s['redisDataDir'], '/mnt/disk1/data/alper/projects/demo/')
+        self.assertEqual(s['redisConfigDir'], '/data/alper/projects/demo/conf/')
+        self.assertEqual(s['redisLogDir'], '/data/alper/projects/demo/log/')
+        text = 'dir "%s"\n' % s['redisDataDir']
+        self.assertEqual(rec.compare_with_live(text, {'dir': n['config']['dir']}), [])      # so plan matches exactly
+
+    def test_gap_becomes_inactive_placeholder(self):
+        s = rec.derive_settings(discovery(node(1, '10.0.0.1', 7001), node(3, '10.0.0.2', 7001)), 'alper', '')
+        self.assertEqual(len(s['pareNodes']), 3)
+        self.assertFalse(s['pareNodes'][1][4])
+        self.assertEqual(s['redisPwdAuthentication'], 'off')
+
+    def test_hostile_values_cannot_reach_the_generated_source(self):
+        for key, value in (('dir', "/x'\nimport os; os.system('id')#"), ('logfile', '/x" ; rm -rf /'),
+                           ('cluster-node-timeout', '5000\nshutdown')):
+            with self.assertRaises(rec.RecoverError, msg=key):
+                rec.derive_settings(discovery(node(1, '10.0.0.1', 7001, **{key: value})), 'alper', '')
+        with self.assertRaises(rec.RecoverError):
+            rec.derive_settings(self.d, 'alper', 'pa"ss')
+
+    def test_ssh_user_is_validated(self):
+        with self.assertRaises(rec.sec.InputError):
+            rec.derive_settings(self.d, 'alper; id', '')
+
+    def test_unreadable_nodes_block_generation(self):
+        bad = {'host': '10.0.0.3', 'port': '7001', 'error': 'x', 'number': None}
+        with self.assertRaises(rec.RecoverError):
+            rec.derive_settings(discovery(node(1, '10.0.0.1', 7001), bad), 'alper', '')
+
+
+if __name__ == '__main__':
+    unittest.main()

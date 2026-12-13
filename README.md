@@ -35,6 +35,36 @@ webview: ./run.sh
 
 
 ## Unreleased
+#### Recovery: bring a running cluster back under Paredicma (`pare-recover.py`)
+You lost the node configuration files and the whole Paredicma directory, but the Redis nodes are still running and you know the Redis password. `pare-recover.py` rebuilds the configuration from the running nodes. It needs only `redis-cli` on the manager and ssh access to the servers (the same user Paredicma uses), and it does not need `pareConfig.py` or `pareNodeList.py`.
+
+    export PARE_REDIS_PASSWORD=...                # or you are asked; never a command-line argument
+    ./pare-recover.py discover --seed 10.0.0.1:7001                   # 1. read the cluster (read-only)
+    ./pare-recover.py generate --ssh-user redisuser [--cpu-cores 1,2] # 2. write recovery/pareConfig.py and pareNodeList.py
+    # review both files, copy them into the Paredicma directory, and run the next steps from there
+    ./pare-recover.py renames [--rename FLUSHALL=<name>]              # 2b. renamed/disabled commands (only if you use rename-command)
+    ./pare-recover.py check --ssh-user redisuser                      # 3. permissions, directories, data files, disk (read-only)
+    ./pare-recover.py plan                                            # 4. regenerated configs against the live nodes (read-only)
+    ./pare-recover.py apply --ssh-user redisuser                      # 5. install configs, recreate nodes.conf
+
+- **What is read from the nodes:** `CLUSTER NODES` (all nodes), `INFO` (version, binary, config path, process ID, persistence health) and `CONFIG GET *` (paths, memory limit, persistence, cluster settings). The password is never written to `discovery.json`; the generated files are mode 600.
+- **Data files:** the RDB file is `<dir>/<dbfilename>` and the AOF files are in `<dir>/<appenddirname>/`, taken from the live node. `check` confirms they exist and are readable and writable, and that there is enough free space (measured where the data really is). Redis has one `dir` for both: a path in `dbfilename` is a startup error and `appenddirname` cannot be changed or be a path. The only way to keep them on another disk is a **symlink inside `dir`**, which works with the generated configs because they only name the files. Nothing is moved or renamed. `dir` itself is written as the real path Redis reports (symlinks resolved, e.g. a linked `/data` becomes its target); the config, log, pid and socket paths keep the spelling they were configured with.
+- **A custom `appenddirname`** (anything but `appendonlydir`) is not written by Paredicma's template, and a node restarted without it loads **no AOF data**. `discover` warns, and `plan` stops `apply` until you add the line (`appenddirname <name>`) to `redisParameters` in `pareConfig.py`. The same check covers `dbfilename`, `appendfilename` and `appendonly`.
+- **`plan` is the safety net.** The configs are regenerated with Paredicma's own template and compared with what each node runs now (data directory, file names, memory limit, cluster settings, password). Any difference stops `apply` and is shown. Passwords are compared but never printed.
+- **`apply` changes files only.** It backs up an existing config (`<file>.bak.<timestamp>`), creates the directories, installs each config with mode 600 and recreates `nodes.conf` with `CLUSTER SAVECONFIG`. It never restarts a node. Nothing is changed unless the pre-flight and the plan are clean. It asks for confirmation (`--yes` skips it).
+- **Standard layout only.** The nodes must have been created by Paredicma (`<redisConfigDir>node<N>/redisN<N>_P<port>.conf`). A node that does not follow it is reported, not guessed.
+- **Ssh logins are kept few:** one probe per server first, so a wrong ssh user or a down server is one failed login, not one per node.
+- **Cannot be read from Redis, so review them in the generated files:** CPU pinning and `pareServerIp`.
+- **Renamed commands (`rename-command`).** Redis does not show the new names, but it shows whether a standard name still works (`COMMAND INFO <name>` answers only while it does, and executes nothing), so `renames` finds the commands that are renamed or disabled (`CONFIG`, `FLUSHALL`, `FLUSHDB`, `DEBUG`, `KEYS`, `SHUTDOWN`, `CLUSTER`, `REPLICAOF`, `BGREWRITEAOF`, `MONITOR`).
+  - **You know the old names** (client code, a secrets vault): `renames --rename FLUSHALL=<name>`. Each name is verified on every node and written into `redisParameters` of the generated config. `--rename DEBUG=` (empty) keeps a command disabled. If `CONFIG` itself is renamed, pass `discover --rename CONFIG=<name>`.
+  - **You do not know them:** the tool proposes new random names and writes them into the config (`recovery/renames.json` and `pareConfig.py`, mode 600). A new name takes effect only when a node restarts from the config, which `apply` never does.
+  - **Rolling out new names.** `CONFIG`, `DEBUG`, `KEYS` and the like are not stored anywhere: restart the nodes one by one and tell the clients. `FLUSHALL` and `FLUSHDB` are stored in the AOF and sent to replicas under the name used, so a node with another name cannot load that AOF and cannot follow its master (verified on Redis 8.4.8): stop writes, run `BGREWRITEAOF` on every node, wait until `aof_rewrite_in_progress` is 0, then restart **all** nodes together. `plan` blocks a changed or re-enabled `FLUSHALL`/`FLUSHDB` until you pass `--accept-renames`; for the other commands it only notes the change.
+  - A regenerated config without a rename line re-enables the command under its standard name on the next restart, so `plan` reports that too.
+- **Tested** on a 6-node cluster on Ubuntu: all configs deleted, recovered, then every node killed with `kill -9` and started from the restored configs. Node IDs, roles, data and cluster state were intact.
+
+#### Node configuration now pins the data directory
+Generated node configs contain `dir "<redisDataDir>"`. Before, Redis used the directory it was started from (Paredicma starts nodes from `redisDataDir`), so a node restarted from another directory (systemd, a different shell) came up with no data and created a new, empty AOF there. Existing clusters are not affected until their configs are regenerated; the setting is the same directory the nodes already use.
+
 #### Monitor page
 - *Ping Nodes*, *List Nodes*, *Slot Info*, *Cluster State Info* and *Memory Usage* are compact and load when the section is opened. The old buttons became a *Refresh* button at the top right, on the same line as the counts, with the time of the last update.
 - *Node Info* and *Server Info* run when the section is opened, with the first node, command and server selected. Changing a combobox runs them again automatically, so the *Get Server Info* button is gone and the *Refresh* button sits at the top right.
