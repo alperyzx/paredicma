@@ -214,11 +214,13 @@ def redact(text):
 
 
 def safe_error(exc, context=''):
-    """Short, escaped message for the page. The traceback goes to the server log with the same reference."""
+    """
+    Text for the page. A validation error (InputError) is shown as it is; for anything unexpected the page only
+    gets a reference number and the details (message and traceback) go to the server log under that reference.
+    """
     ref = secrets.token_hex(3)
     trace = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     print(f'[error {ref}] {context}\n{redact(trace)}', file=sys.stderr, flush=True)
     if isinstance(exc, InputError):
         return esc(exc)
-    message = redact(str(exc)).strip().splitlines()[0][:300] if str(exc).strip() else type(exc).__name__
-    return f'{esc(message)} (ref {ref})'
+    return f'An internal error occurred (reference {ref}). The details are in the server log.'

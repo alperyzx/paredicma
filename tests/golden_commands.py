@@ -53,13 +53,20 @@ def fake_system(cmd, *a, **k):
 
 class Done:
     returncode = 0
-    stdout = 'PONG'
     stderr = ''
+
+    def __init__(self, stdout):
+        self.stdout = stdout
 
 
 def fake_run(cmd, *a, **k):
     REC.append(cmd if isinstance(cmd, str) else list(cmd))
-    return Done()
+    return Done(canned(cmd))
+
+
+def fake_call(cmd, *a, **k):
+    REC.append(cmd if isinstance(cmd, str) else list(cmd))
+    return 0
 
 
 def fake_check_output(cmd, *a, **k):
@@ -207,6 +214,7 @@ def collect_hostile():
 def install():
     subprocess.getstatusoutput = fake_gso
     subprocess.run = fake_run
+    subprocess.call = fake_call
     subprocess.check_output = fake_check_output
     os.system = fake_system
     builtins.input = lambda *a, **k: 'yes'

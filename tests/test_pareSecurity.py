@@ -172,7 +172,7 @@ class Errors(unittest.TestCase):
                 shown = s.safe_error(e, 'test')
         self.assertNotIn('S3cr3t!pw', shown)
         self.assertNotIn('Traceback', shown)
-        self.assertIn('(ref ', shown)
+        self.assertIn('reference ', shown)
         self.assertNotIn('S3cr3t!pw', err.getvalue())                    # not in the server log either
         self.assertIn('Traceback', err.getvalue())                       # but the traceback IS in the log
 
@@ -182,6 +182,15 @@ class Errors(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             shown = s.safe_error(Boom('<img src=x onerror=alert(1)>'))
         self.assertNotIn('<img', shown)
+        self.assertNotIn('onerror', shown)                               # the exception text is not shown at all
+
+    def test_unexpected_error_text_stays_in_the_log(self):
+        import contextlib, io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            shown = s.safe_error(FileNotFoundError("[Errno 2] No such file: '/etc/secret-path'"))
+        self.assertNotIn('/etc/secret-path', shown)
+        self.assertIn('/etc/secret-path', err.getvalue())
 
     def test_input_error_is_shown_as_is(self):
         self.assertEqual(s.safe_error(s.InputError('Invalid port.')), 'Invalid port.')

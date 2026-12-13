@@ -9,12 +9,34 @@
  ],
  "addSlave [pwd off]": [
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
-  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES | grep 07c37dfeb235213a872192d90877d0cd55635b97",
+  [
+   "/opt/redis/src/redis-cli",
+   "-h",
+   "10.9.0.1",
+   "-p",
+   "7001",
+   "--no-auth-warning",
+   "-a",
+   "secret123",
+   "CLUSTER",
+   "NODES"
+  ],
   "/opt/redis/src/redis-cli --cluster add-node 10.9.0.3:7009 10.9.0.1:7001 --cluster-slave --cluster-master-id 07c37dfeb235213a872192d90877d0cd55635b97"
  ],
  "addSlave [pwd on]": [
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
-  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES | grep 07c37dfeb235213a872192d90877d0cd55635b97",
+  [
+   "/opt/redis/src/redis-cli",
+   "-h",
+   "10.9.0.1",
+   "-p",
+   "7001",
+   "--no-auth-warning",
+   "-a",
+   "secret123",
+   "CLUSTER",
+   "NODES"
+  ],
   "/opt/redis/src/redis-cli --cluster add-node 10.9.0.3:7009 10.9.0.1:7001 --cluster-slave --cluster-master-id 07c37dfeb235213a872192d90877d0cd55635b97 -a secret123 "
  ],
  "clusterCheck [pwd off]": [
@@ -122,12 +144,18 @@
  "kill local [pwd off]": [
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
   "kill 99999999",
-  "ps -ef | grep redis-server | grep \"99999999 \" | grep -v \"grep\""
+  [
+   "ps",
+   "-ef"
+  ]
  ],
  "kill local [pwd on]": [
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
   "kill 99999999",
-  "ps -ef | grep redis-server | grep \"99999999 \" | grep -v \"grep\""
+  [
+   "ps",
+   "-ef"
+  ]
  ],
  "kill remote [pwd off]": [
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
@@ -145,7 +173,10 @@
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep slave0",
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
   "kill 99999999 ",
-  "ps -ef | grep redis-server | grep \"99999999 \" | grep -v \"grep\""
+  [
+   "ps",
+   "-ef"
+  ]
  ],
  "killNode local [pwd on]": [
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep connected_slaves ",
@@ -153,7 +184,10 @@
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep slave0",
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
   "kill 99999999 ",
-  "ps -ef | grep redis-server | grep \"99999999 \" | grep -v \"grep\""
+  [
+   "ps",
+   "-ef"
+  ]
  ],
  "killNode remote [pwd off]": [
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
@@ -388,14 +422,30 @@
   "/opt/rbase/redis-8.0.2/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-yes -a secret123"
  ],
  "w restart slaves [pwd off]": [
-  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"sed -i 's|^dir .*|dir /opt/data/redisuser_redisN2_P7002/|' /opt/conf/redisuser_redisN2_P7002.conf && grep -q '^server-binary' /opt/conf/redisuser_redisN2_P7002.conf && sed -i 's|^server-binary .*|server-binary /opt/rbase/redis-8.0.2/src/redis-server|' /opt/conf/redisuser_redisN2_P7002.conf || echo 'server-binary /opt/rbase/redis-8.0.2/src/redis-server' >> /opt/conf/redisuser_redisN2_P7002.conf\"",
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "sh -c 'sed -i \"$1\" \"$3\" && grep -q '\"'\"'^server-binary'\"'\"' \"$3\" && sed -i \"$2\" \"$3\" || echo \"$4\" >> \"$3\"' sh 's|^dir .*|dir /opt/data/redisuser_redisN2_P7002/|' 's|^server-binary .*|server-binary /opt/rbase/redis-8.0.2/src/redis-server|' /opt/conf/redisuser_redisN2_P7002.conf 'server-binary /opt/rbase/redis-8.0.2/src/redis-server'"
+  ],
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
   "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"kill  99999999\"",
   "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\"'",
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep redis_version"
  ],
  "w restart slaves [pwd on]": [
-  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"sed -i 's|^dir .*|dir /opt/data/redisuser_redisN2_P7002/|' /opt/conf/redisuser_redisN2_P7002.conf && grep -q '^server-binary' /opt/conf/redisuser_redisN2_P7002.conf && sed -i 's|^server-binary .*|server-binary /opt/rbase/redis-8.0.2/src/redis-server|' /opt/conf/redisuser_redisN2_P7002.conf || echo 'server-binary /opt/rbase/redis-8.0.2/src/redis-server' >> /opt/conf/redisuser_redisN2_P7002.conf\"",
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "sh -c 'sed -i \"$1\" \"$3\" && grep -q '\"'\"'^server-binary'\"'\"' \"$3\" && sed -i \"$2\" \"$3\" || echo \"$4\" >> \"$3\"' sh 's|^dir .*|dir /opt/data/redisuser_redisN2_P7002/|' 's|^server-binary .*|server-binary /opt/rbase/redis-8.0.2/src/redis-server|' /opt/conf/redisuser_redisN2_P7002.conf 'server-binary /opt/rbase/redis-8.0.2/src/redis-server'"
+  ],
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
   "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"kill  99999999\"",
   "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\"'",

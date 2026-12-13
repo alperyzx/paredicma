@@ -5673,8 +5673,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
             """)
         
         # Execute CLUSTER REPLICATE command on the slave node
-        replicate_cmd = f"{redisConnectCmd(slave_ip, slave_port, 'CLUSTER REPLICATE ' + shq(newMasterId))}"
-        status, output = subprocess.getstatusoutput(replicate_cmd)
+        status, output = runArgs(redisCliArgs(slave_ip, slave_port, ['CLUSTER', 'REPLICATE', newMasterId]))
         
         if status != 0 or "OK" not in output.upper():
             return HTMLResponse(content=f"""
