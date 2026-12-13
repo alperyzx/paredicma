@@ -2548,7 +2548,10 @@ def redis_binary_runs_wv(server_ip, binary_path, redis_version):
         True if the binary runs and reports the expected version
     """
     if is_local_server(server_ip):
-        version_cmd = [binary_path, '--version']
+        local_binary = installedRedisServer(redis_version)      # taken from the directory listing, not built from the value
+        if local_binary is None:
+            return False
+        version_cmd = [local_binary, '--version']
     else:
         version_cmd = sshArgs(server_ip, shq(binary_path) + ' --version',
                               ('-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking no'), compress=False)
