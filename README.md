@@ -36,6 +36,8 @@ webview: ./run.sh
 
 ## Unreleased
 #### Recovery: bring a running cluster back under Paredicma (`pare-recover.py`)
+**Full guide: [docs/recovery.md](docs/recovery.md)** (prerequisites, every step with its output, renamed commands, troubleshooting).
+
 You lost the node configuration files and the whole Paredicma directory, but the Redis nodes are still running and you know the Redis password. `pare-recover.py` rebuilds the configuration from the running nodes. It needs only `redis-cli` on the manager and ssh access to the servers (the same user Paredicma uses), and it does not need `pareConfig.py` or `pareNodeList.py`.
 
     export PARE_REDIS_PASSWORD=...                # or you are asked; never a command-line argument
