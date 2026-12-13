@@ -30,12 +30,13 @@ HOSTILE_PID = [False]
 
 def canned(cmd):
     text = cmd if isinstance(cmd, str) else ' '.join(map(str, cmd))
-    if HOSTILE_PID[0] and 'process_id' in text and 'ps -ef' not in text:
+    if HOSTILE_PID[0] and ('process_id' in text or text.split()[-2:] == ['info', 'server']) and 'ps -ef' not in text:
         return 'process_id:99999999' + PAYLOAD
     if 'ps -ef' in text:
         return ''
-    if 'process_id' in text:
-        return 'process_id:99999999'
+    words = text.split()
+    if 'process_id' in text or (words[-2:] == ['info', 'server'] and 'ps' not in words[:1]):
+        return 'process_id:99999999\nredis_version:8.0.2'
     if 'grep myself' in text or 'CLUSTER NODES' in text.upper():
         return NODE_ID + ' 10.9.0.1:7001@17001 myself,master - 0 0 1 connected 0-5460'
     return 'PONG\nyesThereIs\nEXISTS\nrole:master\nconnected_slaves:1\nredis_version:8.0.2\nOK\n[OK] All 16384 slots covered.\nHint: It is a good idea to run \'make test\''

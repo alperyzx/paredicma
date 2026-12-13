@@ -195,6 +195,22 @@ class Errors(unittest.TestCase):
     def test_input_error_is_shown_as_is(self):
         self.assertEqual(s.safe_error(s.InputError('Invalid port.')), 'Invalid port.')
 
+    def test_path_inside(self):
+        import tempfile
+        base = tempfile.mkdtemp()
+        inside = s.path_inside(base, 'redis-8.4.8/src/redis-server')
+        self.assertEqual(inside, os.path.normpath(base) + '/redis-8.4.8/src/redis-server')
+        for bad in ('../outside', '/etc/passwd', 'a/../../b', 'redis-8.4.8/../../x'):
+            with self.assertRaises(s.InputError):
+                s.path_inside(base, bad)
+
+    def test_path_inside_accepts_a_symlinked_version_directory(self):
+        import tempfile
+        base, elsewhere = tempfile.mkdtemp(), tempfile.mkdtemp()
+        os.symlink(elsewhere, os.path.join(base, 'redis-8.4.8'))
+        self.assertEqual(s.path_inside(base, 'redis-8.4.8/src/redis-server'),
+                         os.path.normpath(base) + '/redis-8.4.8/src/redis-server')
+
     def test_public_message_only_shows_validator_messages(self):
         self.assertEqual(s.public_message(s.InputError('Invalid port.')), 'Invalid port.')
         self.assertEqual(s.public_message(ValueError('<script>alert(1)</script>')), 'Invalid value.')

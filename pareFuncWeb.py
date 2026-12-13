@@ -6,7 +6,10 @@
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import urllib.error
+import urllib.request
 import traceback
 
 import pareSecurity as sec
@@ -19,6 +22,9 @@ from subprocess import getstatusoutput
 from time import sleep
 import sys
 
+
+# download.redis.io refuses Python's default User-Agent, so the download names itself
+DOWNLOAD_HEADERS = {'User-Agent': 'paredicma'}
 
 version_control_restart_in_progress = False
 version_control_restart_node = None
@@ -170,7 +176,7 @@ def serverInfo_wv(serverIP):
                 html[data-theme="light"] .server-info-down {{ color: #b35a5a; }}
                 html[data-theme="light"] .server-info-unknown {{ color: #9a7b39; }}
             </style>
-            <h2>Server Information ({serverIP} - {server_name})</h2>
+            <h2>Server Information ({sec.esc(serverIP)} - {server_name})</h2>
             <h3>CPU Cores</h3>
             <pre>{getcmdOutput_wv(serverIP, "numactl --hardware")}</pre>
             <h3>Memory Usage</h3>
@@ -231,7 +237,7 @@ def serverInfo_wv(serverIP):
                 html[data-theme="light"] .server-info-down {{ color: #b35a5a; }}
                 html[data-theme="light"] .server-info-unknown {{ color: #9a7b39; }}
             </style>
-            <h2>Server Information ({serverIP} - {server_name})</h2>
+            <h2>Server Information ({sec.esc(serverIP)} - {server_name})</h2>
             <h3>CPU Cores</h3>
             <pre>{getcmdOutput_wv(serverIP, "numactl --hardware")}</pre>
             <h3>Memory Usage</h3>
@@ -286,14 +292,12 @@ def getredisnodeInfo_wv(serverIP):
 def slotInfo_wv(nodeIP, portNumber):
     try:
         html_content = f"""
-        <h2 class="section-title">Cluster Information from RedisNode: {nodeIP}:{portNumber}</h2>
+        <h2 class="section-title">Cluster Information from RedisNode: {sec.esc(nodeIP)}:{sec.esc(portNumber)}</h2>
         """
         
         # Collect master nodes information and slot information
         try:
-            master_nodes_output = subprocess.check_output(
-                redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES | grep master'),
-                shell=True).decode()
+            master_nodes_output = redisCliOutput(nodeIP, portNumber, ['CLUSTER', 'NODES'], grep=['master'])
 
             # Get cluster check information for slots, keys and replicas
             check_output = subprocess.check_output(redisClusterArgs('check', f'{nodeIP}:{portNumber}')).decode()
@@ -342,7 +346,7 @@ def slotInfo_wv(nodeIP, portNumber):
 
                     # Truncate node_id to first 12 chars for compact display
                     node_id_display = node_id[:12] + '...' if len(node_id) > 12 else node_id
-                    html_content += f'<tr><td><span class="node-id master-node" title="{node_id}">{node_id_display}</span></td><td>{endpoint}</td><td>{slot_range}</td><td>{stats["slots"]}</td><td>{stats["keys"]}</td><td>{stats["slaves"]}</td></tr>'
+                    html_content += f'<tr><td><span class="node-id master-node" title="{sec.esc(node_id)}">{node_id_display}</span></td><td>{endpoint}</td><td>{slot_range}</td><td>{stats["slots"]}</td><td>{stats["keys"]}</td><td>{stats["slaves"]}</td></tr>'
 
             html_content += '</tbody></table>'
             
@@ -482,13 +486,10 @@ def slotInfo_wv(nodeIP, portNumber):
         return html_content
         
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h3>Error Retrieving Cluster Information</h3>
             <p>An error occurred: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 
@@ -498,8 +499,7 @@ def clusterStateInfo_wv(nodeIP, portNumber):
     if pingServer(nodeIP):
         try:
             # Execute the command to retrieve cluster information
-            cluster_info = subprocess.check_output(
-                redisConnectCmd(nodeIP, portNumber, ' CLUSTER INFO | grep cluster_state'), shell=True).decode()
+            cluster_info = redisCliOutput(nodeIP, portNumber, ['CLUSTER', 'INFO'], grep=['cluster_state'])
 
         except subprocess.CalledProcessError as e:
             # Handle errors gracefully
@@ -524,8 +524,7 @@ def check_if_master(nodeIP, portNumber):
 
         if is_master:
             # Check if it has slaves
-            pingStatus, pingResponse = subprocess.getstatusoutput(
-                redisConnectCmd(nodeIP, portNumber, ' info replication | grep connected_slaves '))
+            pingStatus, pingResponse = redisCliQuery(nodeIP, portNumber, ['info', 'replication'], grep=['connected_slaves'])
             if pingStatus == 0 and pingResponse.find(':0') == -1:
                 has_slave = True
     except Exception as e:
@@ -607,7 +606,7 @@ def node_action_wv(redisNode, action, confirmed=False):
             if pingredisNode(nodeIP, portNumber):
                 return f"""
                 <div class="response-container">
-                    <p style='color: orange;'><strong>Notice:</strong> Node {redisNode} is already running.</p>
+                    <p style='color: orange;'><strong>Notice:</strong> Node {sec.esc(redisNode)} is already running.</p>
                     <p>No action was taken as the node is already in the desired state.</p>
                 </div>
                 """
@@ -621,20 +620,20 @@ def node_action_wv(redisNode, action, confirmed=False):
                 if has_slave:
                     return f"""
                     <div class="confirmation-needed" id="confirmation-dialog">
-                        <p style='color: red; font-weight: bold;'>Warning: This node ({redisNode}) is a MASTER node with slaves!</p>
+                        <p style='color: red; font-weight: bold;'>Warning: This node ({sec.esc(redisNode)}) is a MASTER node with slaves!</p>
                         <p>{"Stopping" if action_lower == 'stop' else "Restarting"} this node will trigger master/slave failover.</p>
                         <p>Do you want to continue?</p>
-                        <button class="confirm-btn" data-node="{redisNode}" data-action="{action_lower}">Yes, {action.capitalize()} the Node</button>
+                        <button class="confirm-btn" data-node="{sec.esc(redisNode)}" data-action="{action_lower}">Yes, {action.capitalize()} the Node</button>
                         <button class="cancel-btn">Cancel</button>
                     </div>
                     """
                 else:
                     return f"""
                     <div class="confirmation-needed" id="confirmation-dialog">
-                        <p style='color: red; font-weight: bold;'>Warning: This node ({redisNode}) is a MASTER node with NO slaves!</p>
+                        <p style='color: red; font-weight: bold;'>Warning: This node ({sec.esc(redisNode)}) is a MASTER node with NO slaves!</p>
                         <p style='color: red;'>{"Stopping" if action_lower == 'stop' else "Restarting"} this node will cause Redis cluster to FAIL!</p>
                         <p>Do you want to continue?</p>
-                        <button class="confirm-btn" data-node="{redisNode}" data-action="{action_lower}">Yes, {action.capitalize()} the Node</button>
+                        <button class="confirm-btn" data-node="{sec.esc(redisNode)}" data-action="{action_lower}">Yes, {action.capitalize()} the Node</button>
                         <button class="cancel-btn">Cancel</button>
                     </div>
                     """
@@ -643,7 +642,7 @@ def node_action_wv(redisNode, action, confirmed=False):
         if action_lower == 'stop' and not pingredisNode(nodeIP, portNumber):
             return f"""
             <div class="response-container">
-                <p style='color: orange;'><strong>Notice:</strong> Node {redisNode} is already stopped.</p>
+                <p style='color: orange;'><strong>Notice:</strong> Node {sec.esc(redisNode)} is already stopped.</p>
                 <p>No action was taken as the node is already in the desired state.</p>
             </div>
             """
@@ -661,7 +660,7 @@ def node_action_wv(redisNode, action, confirmed=False):
             action_func = restartNode
             action_gerund = "restarting"
         else:
-            return f"<p style='color: red;'>Error: Invalid action '{action}'. Allowed actions are start, stop, restart.</p>"
+            return f"<p style='color: red;'>Error: Invalid action '{sec.esc(action)}'. Allowed actions are start, stop, restart.</p>"
 
         log_messages = []
         original_logWrite = logWrite  # Store original logWrite function
@@ -784,8 +783,7 @@ def switch_master_slave_wv(redisNode):
         has_slave = False
         slave_info = None
 
-        processStatus, processResponse = subprocess.getstatusoutput(
-            redisConnectCmd(nodeIP, portNumber, ' info replication | grep slave0'))
+        processStatus, processResponse = redisCliQuery(nodeIP, portNumber, ['info', 'replication'], grep=['slave0'])
 
         if processStatus == 0 and processResponse and 'online' in processResponse:
             has_slave = True
@@ -847,8 +845,8 @@ def switch_master_slave_wv(redisNode):
                 <div style="margin-bottom: 20px;">
                     <p style='color: green; font-weight: bold;'>Master/slave switch completed successfully!</p>
                     <ul>
-                        <li>Previous Master: {nodeIP}:{portNumber} (now Slave)</li>
-                        <li>New Master: {slaveIP}:{slavePort}</li>
+                        <li>Previous Master: {sec.esc(nodeIP)}:{sec.esc(portNumber)} (now Slave)</li>
+                        <li>New Master: {sec.esc(slaveIP)}:{sec.esc(slavePort)}</li>
                     </ul>
                     <h4>Logs:</h4>
                     <pre style='padding: 10px; border: 1px solid #ccc;'>{log_output}</pre>
@@ -858,7 +856,7 @@ def switch_master_slave_wv(redisNode):
                 log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
                 return f"""
                 <p style='color: red; font-weight: bold;'>Failed to switch master/slave roles.</p>
-                <p>Current roles: {nodeIP}:{portNumber} is {new_slave_role}, {slaveIP}:{slavePort} is {new_master_role}</p>
+                <p>Current roles: {sec.esc(nodeIP)}:{sec.esc(portNumber)} is {new_slave_role}, {sec.esc(slaveIP)}:{sec.esc(slavePort)} is {new_master_role}</p>
                 <h4>Logs:</h4>
                 <pre style='padding: 10px; border: 1px solid #ccc;'>{log_output}</pre>
                 """
@@ -1159,7 +1157,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
 
                             # Wait between restarts if specified
                             if wait_seconds > 0 and node_index < len(pareNodes):
-                                results.append(f"<p>Waiting {wait_minutes} minute(s) before next restart...</p>")
+                                results.append(f"<p>Waiting {sec.esc(wait_minutes)} minute(s) before next restart...</p>")
                                 sleep(wait_seconds)  # Actually wait the specified time
 
                         except Exception as e:
@@ -1231,7 +1229,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
 
                                 # Wait between restarts if specified
                                 if wait_seconds > 0 and node_index < len(pareNodes):
-                                    results.append(f"<p>Waiting {wait_minutes} minute(s) before next restart...</p>")
+                                    results.append(f"<p>Waiting {sec.esc(wait_minutes)} minute(s) before next restart...</p>")
                                     sleep(wait_seconds)  # Actually wait the specified time
 
                             except Exception as e:
@@ -1321,7 +1319,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                     node_count = 1
                     results.append(f"""
                     <div style='margin: 10px 0; padding: 10px; border-left: 4px solid green;'>
-                        <h4>Cluster node {nodeIP}:{portNumber} ({node_type}) - Success</h4>
+                        <h4>Cluster node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Success</h4>
                         <pre style='margin: 5px 0;'>{formatted_output}</pre>
                     </div>
                     """)
@@ -1329,7 +1327,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                     node_count = 1
                     results.append(f"""
                     <div style='margin: 10px 0; padding: 10px; border-left: 4px solid orange;'>
-                        <h4>Cluster node {nodeIP}:{portNumber} ({node_type}) - Command returned non-zero status</h4>
+                        <h4>Cluster node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Command returned non-zero status</h4>
                         <pre style='margin: 5px 0;'>{formatted_output}</pre>
                     </div>
                     """)
@@ -1338,7 +1336,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                 node_count = 1
                 results.append(f"""
                 <div style='margin: 10px 0; padding: 10px; border-left: 4px solid red;'>
-                    <h4>Cluster node {nodeIP}:{portNumber} ({node_type}) - Error</h4>
+                    <h4>Cluster node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Error</h4>
                     <p style='color: red;'>Error executing command: {sec.safe_error(e)}</p>
                 </div>
                 """)
@@ -1376,14 +1374,14 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                             success_count += 1
                             results.append(f"""
                             <div style='margin: 10px 0; padding: 10px; border-left: 4px solid green;'>
-                                <h4>Node {nodeIP}:{portNumber} ({node_type}) - Success</h4>
+                                <h4>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Success</h4>
                                 <pre style='margin: 5px 0;'>{formatted_output}</pre>
                             </div>
                             """)
                         else:
                             results.append(f"""
                             <div style='margin: 10px 0; padding: 10px; border-left: 4px solid orange;'>
-                                <h4>Node {nodeIP}:{portNumber} ({node_type}) - Command returned non-zero status</h4>
+                                <h4>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Command returned non-zero status</h4>
                                 <pre style='margin: 5px 0;'>{formatted_output}</pre>
                             </div>
                             """)
@@ -1391,21 +1389,21 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                     except Exception as e:
                         results.append(f"""
                         <div style='margin: 10px 0; padding: 10px; border-left: 4px solid red;'>
-                            <h4>Node {nodeIP}:{portNumber} ({node_type}) - Error</h4>
+                            <h4>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Error</h4>
                             <p style='color: red;'>Error executing command: {sec.safe_error(e)}</p>
                         </div>
                         """)
                 else:
                     results.append(f"""
                     <div style='margin: 10px 0; padding: 10px; border-left: 4px solid gray;'>
-                        <h4>Node {nodeIP}:{portNumber} ({node_type}) - Not Reachable</h4>
+                        <h4>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} ({node_type}) - Not Reachable</h4>
                         <p>Could not connect to this node.</p>
                     </div>
                     """)
 
                 # Wait between commands if specified
                 if wait_seconds > 0 and node_index < len(pareNodes):
-                    results.append(f"<p><em>Waiting {wait_seconds} seconds before next execution...</em></p>")
+                    results.append(f"<p><em>Waiting {sec.esc(wait_seconds)} seconds before next execution...</em></p>")
                     sleep(wait_seconds)
 
         # Add a summary
@@ -1630,7 +1628,7 @@ def add_delete_node_wv(operation, node_info=None):
                         return f"""
                         <div>
                             <h3 style='color: red;'>Failed to create directories for Redis node</h3>
-                            <p>Could not create required directories on {serverIP}. Check the following:</p>
+                            <p>Could not create required directories on {sec.esc(serverIP)}. Check the following:</p>
                             <ul>
                                 <li>SSH access and permissions to the server</li>
                                 <li>Disk space availability</li>
@@ -1653,7 +1651,7 @@ def add_delete_node_wv(operation, node_info=None):
                         return f"""
                         <div>
                             <h3 style='color: red;'>Failed to copy Redis binaries</h3>
-                            <p>Could not copy Redis binaries to {serverIP}. Check the following:</p>
+                            <p>Could not copy Redis binaries to {sec.esc(serverIP)}. Check the following:</p>
                             <ul>
                                 <li>SSH access and permissions to the server</li>
                                 <li>Disk space availability</li>
@@ -1677,7 +1675,7 @@ def add_delete_node_wv(operation, node_info=None):
                     return f"""
                     <div>
                         <h3 style='color: red;'>Failed to create or copy configuration file</h3>
-                        <p>Could not create or copy the Redis configuration file to {serverIP}. Check the following:</p>
+                        <p>Could not create or copy the Redis configuration file to {sec.esc(serverIP)}. Check the following:</p>
                         <ul>
                             <li>SSH access and permissions to the server</li>
                             <li>Disk space availability</li>
@@ -1709,8 +1707,8 @@ def add_delete_node_wv(operation, node_info=None):
                         <ul>
                             <li>Verify that Redis binary exists at configured path: {redisBinaryDir}src/redis-server</li>
                             <li>Check disk space and permissions</li>
-                            <li>Verify that the specified CPU cores ({cpuCoreIDs}) are valid and available</li>
-                            <li>Check if the port {serverPORT} is available</li>
+                            <li>Verify that the specified CPU cores ({sec.esc(cpuCoreIDs)}) are valid and available</li>
+                            <li>Check if the port {sec.esc(serverPORT)} is available</li>
                             <li>Verify the configuration file was properly created and copied</li>
                         </ul>
                         <h4>Logs:</h4>
@@ -1784,10 +1782,10 @@ def add_delete_node_wv(operation, node_info=None):
 
             # Verify node index exists and node is active
             if node_id_int < 1 or node_id_int > len(pareNodes):
-                return f"<p style='color: red;'>Error: Node ID {node_id} doesn't exist. Valid range is 1-{len(pareNodes)}</p>"
+                return f"<p style='color: red;'>Error: Node ID {sec.esc(node_id)} doesn't exist. Valid range is 1-{len(pareNodes)}</p>"
 
             if not pareNodes[node_id_int - 1][4]:
-                return f"<p style='color: red;'>Error: Node {node_id} is already marked as inactive</p>"
+                return f"<p style='color: red;'>Error: Node {sec.esc(node_id)} is already marked as inactive</p>"
 
             # Get node details before deletion
             try:
@@ -1796,7 +1794,7 @@ def add_delete_node_wv(operation, node_info=None):
                 cpuCoreIDs = pareNodes[node_id_int - 1][2][0]
                 maxMemSize = pareNodes[node_id_int - 1][3][0]
             except (IndexError, KeyError) as e:
-                return f"<p style='color: red;'>Error accessing node details for node {node_id}: {sec.safe_error(e)}</p>"
+                return f"<p style='color: red;'>Error accessing node details for node {sec.esc(node_id)}: {sec.safe_error(e)}</p>"
 
             # Capture logs during deletion
             original_logWrite = logWrite
@@ -1825,8 +1823,7 @@ def add_delete_node_wv(operation, node_info=None):
 
                     if is_master:
                         # Check if master has slaves
-                        pingStatus, pingResponse = subprocess.getstatusoutput(
-                            redisConnectCmd(serverIP, serverPORT, ' info replication | grep connected_slaves '))
+                        pingStatus, pingResponse = redisCliQuery(serverIP, serverPORT, ['info', 'replication'], grep=['connected_slaves'])
                         has_slave = (pingStatus == 0 and pingResponse.find(':0') == -1)
 
                 log_messages.append(f"Detected node {serverIP}:{serverPORT} as: {node_role}")
@@ -1846,7 +1843,7 @@ def add_delete_node_wv(operation, node_info=None):
                         process_stopped = True
                         log_messages.append(f"Redis process for node {serverIP}:{serverPORT} successfully terminated.")
                     except Exception as stop_error:
-                        log_messages.append(f"Warning: Could not stop Redis process: {str(stop_error)}")
+                        log_messages.append(f"Warning: Could not stop Redis process: {sec.safe_error(stop_error)}")
 
                 # Restore original logWrite
                 globals()['logWrite'] = original_logWrite
@@ -1935,8 +1932,8 @@ def add_delete_node_wv(operation, node_info=None):
                     <div>
                         <p style='color: green;'>Successfully deleted node from cluster</p>
                         <ul>
-                            <li><strong>Node ID:</strong> {node_id}</li>
-                            <li><strong>IP:PORT:</strong> {serverIP}:{serverPORT}</li>
+                            <li><strong>Node ID:</strong> {sec.esc(node_id)}</li>
+                            <li><strong>IP:PORT:</strong> {sec.esc(serverIP)}:{sec.esc(serverPORT)}</li>
                             <li><strong>Node Type:</strong> {node_type}</li>
                             <li><strong>Process Status:</strong> {process_status}</li>
                         </ul>
@@ -1961,12 +1958,9 @@ def add_delete_node_wv(operation, node_info=None):
             return "<p style='color: red;'>Error: Invalid operation. Must be 'add' or 'del'.</p>"
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div>
             <p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>
-            <pre style='padding: 10px; overflow-x: auto; font-size: 12px;'>{trace}</pre>
             <p>Please report this error to the administrator.</p>
         </div>
             """
@@ -2019,7 +2013,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             if nodeNumber <= 0 or nodeNumber > len(pareNodes):
                 return f"""
                 <div class="error-message">
-                    <p>Invalid contact node number: {nodeNumber}</p>
+                    <p>Invalid contact node number: {sec.esc(nodeNumber)}</p>
                     <p>Please ensure there is at least one active node in the cluster.</p>
                 </div>
                 """
@@ -2070,7 +2064,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 return f"""
                 <div class="response-container">
                     <h3>Slot Migration Complete</h3>
-                    <p style="color: green;">Successfully moved {numberOfSlots} slots from node {fromNodeID_str} to node {toNodeID_str}</p>
+                    <p style="color: green;">Successfully moved {sec.esc(numberOfSlots)} slots from node {fromNodeID_str} to node {toNodeID_str}</p>
                     <div class="log-section">
                         <h4>Operation Log:</h4>
                         <pre style="padding: 10px; border-radius: 5px; overflow-x: auto;">{log_output}</pre>
@@ -2085,7 +2079,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 return f"""
                 <div class="error-message">
                     <h3>Slot Migration Failed</h3>
-                    <p>Failed to move {numberOfSlots} slots from node {fromNodeID_str} to node {toNodeID_str}</p>
+                    <p>Failed to move {sec.esc(numberOfSlots)} slots from node {fromNodeID_str} to node {toNodeID_str}</p>
                     <div class="log-section">
                         <h4>Error Log:</h4>
                         <pre style="padding: 10px; border-radius: 5px; overflow-x: auto;">{log_output}</pre>
@@ -2098,13 +2092,10 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             globals()['logWrite'] = original_logWrite
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h3>Unexpected Error</h3>
             <p>An error occurred during slot migration: {sec.safe_error(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
             <p>Please report this issue to the administrator.</p>
         </div>
         """
@@ -2117,14 +2108,12 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
     """
     try:
         html_content = f"""
-        <h2 class="section-title">Cluster Information from RedisNode: {nodeIP}:{portNumber}</h2>
+        <h2 class="section-title">Cluster Information from RedisNode: {sec.esc(nodeIP)}:{sec.esc(portNumber)}</h2>
         """
 
         # Collect master nodes information and slot information
         try:
-            master_nodes_output = subprocess.check_output(
-                redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES | grep master'),
-                shell=True).decode()
+            master_nodes_output = redisCliOutput(nodeIP, portNumber, ['CLUSTER', 'NODES'], grep=['master'])
 
             # Get cluster check information for slots, keys and replicas
             check_output = subprocess.check_output(redisClusterArgs('check', f'{nodeIP}:{portNumber}')).decode()
@@ -2183,7 +2172,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
 
                     html_content += f"""
                     <tr>
-                        <td><span class="node-id master-node">{node_id}</span></td>
+                        <td><span class="node-id master-node">{sec.esc(node_id)}</span></td>
                         <td>{endpoint}</td>
                         <td>{slot_range}</td>
                         <td>{stats['slots']}</td>
@@ -2209,13 +2198,10 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
         return html_content
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h3>Error Retrieving Cluster Information</h3>
             <p>An error occurred: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 
@@ -2253,33 +2239,48 @@ def download_redis_version_wv(redis_filename: str):
         </div>
         """
 
-    # Construct the wget command
-    # Use -P to specify the download directory
-    # Use --spider to check if the file exists before downloading
-    # Use -q for quiet output during download
-    check_command = ['wget', '--spider', download_url]
-    # No need for -nc since we've already checked if the file exists
-    download_command = ['wget', '-P', download_dir, '-q', download_url]
-
     try:
-        # Check if the file exists on the remote server
+        # Check that the release exists on the release server
         print(f"Checking availability: {download_url}")
-        check_process = subprocess.run(check_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=False)
-        if check_process.returncode != 0:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(download_url, method='HEAD', headers=DOWNLOAD_HEADERS), timeout=30):
+                pass
+        except urllib.error.HTTPError as e:
             error_message = f"File not found at {sec.esc(download_url)} or network error."
-            if "404 Not Found" in check_process.stderr:
+            if e.code == 404:
                 error_message = f"Error: Release file '{sec.esc(redis_filename)}' not found on redis.io. Please check the version."
             return f"""
             <div class="error-message">
                 <p>Download Check Failed:</p>
                 <p>{error_message}</p>
-                <pre>{sec.esc(check_process.stderr)}</pre>
+                <pre>HTTP {int(e.code)}</pre>
+            </div>
+            """
+        except OSError as e:
+            print(f"Download check failed: {e}", file=sys.stderr, flush=True)
+            return f"""
+            <div class="error-message">
+                <p>Download Check Failed:</p>
+                <p>File not found at {sec.esc(download_url)} or network error.</p>
             </div>
             """
 
-        # If check passes, proceed with download
+        # If the check passes, download into a temporary file and move it into place when it is complete
         print(f"Attempting to download: {download_url} to {download_dir}")
-        download_process = subprocess.run(download_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=True)
+        temp_path = download_path + '.part'
+        try:
+            with urllib.request.urlopen(urllib.request.Request(download_url, headers=DOWNLOAD_HEADERS), timeout=60) as response, open(temp_path, 'wb') as out:
+                shutil.copyfileobj(response, out)
+            os.replace(temp_path, download_path)
+        except OSError as e:
+            print(f"Download failed: {e}", file=sys.stderr, flush=True)
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            return f"""
+            <div class="error-message">
+                <p>Error downloading '{sec.esc(redis_filename)}': the transfer failed.</p>
+            </div>
+            """
 
         # Verify download
         if os.path.exists(download_path):
@@ -2288,29 +2289,12 @@ def download_redis_version_wv(redis_filename: str):
                 <p>Successfully downloaded '{sec.esc(redis_filename)}' to '{sec.esc(download_dir)}'.</p>
             </div>
             """
-        else:
-            # This case might occur if wget succeeded (returncode 0) but the file isn't there.
-            return f"""
-            <div class="error-message">
-                <p>Download command executed but file not found at '{sec.esc(download_path)}'.</p>
-                <pre>Wget stdout: {sec.esc(download_process.stdout)}\nWget stderr: {sec.esc(download_process.stderr)}</pre>
-            </div>
-            """
+        return f"""
+        <div class="error-message">
+            <p>Download finished but the file was not found at '{sec.esc(download_path)}'.</p>
+        </div>
+        """
 
-    except subprocess.CalledProcessError as e:
-        # Handle cases where wget fails (e.g., network issues during download)
-        return f"""
-        <div class="error-message">
-            <p>Error downloading '{sec.esc(redis_filename)}':</p>
-            <pre>{sec.esc(e.stderr)}</pre>
-        </div>
-        """
-    except FileNotFoundError:
-        return f"""
-        <div class="error-message">
-            <p>Error: 'wget' command not found. Please ensure wget is installed and in your system's PATH.</p>
-        </div>
-        """
     except Exception as e:
         return f"""
         <div class="error-message">
@@ -2429,7 +2413,7 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
             return f"""
             <div class="error-message">
                 <p style="color: orange; font-weight: bold;">File not found!</p>
-                <p>The file {redis_tarfile} was not found in {redisTarballDir()} or in the working directory.</p>
+                <p>The file {sec.esc(redis_tarfile)} was not found in {redisTarballDir()} or in the working directory.</p>
             </div>
             """
 
@@ -2447,7 +2431,7 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
                 return f"""
                 <div class="warning-message">
                     <h4 style="color: orange; font-weight: bold;">Compilation Successful, But Copy Failed</h4>
-                    <p>Redis {redis_version} compiled successfully, but failed to copy to {target_dir}. Error output:</p>
+                    <p>Redis {sec.esc(redis_version)} compiled successfully, but failed to copy to {target_dir}. Error output:</p>
                     <pre style="padding: 10px; border-left: 4px solid orange;">{details}</pre>
                 </div>
                 """
@@ -2463,8 +2447,8 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
         logWrite(pareLogFile, f"Redis {redis_version} compiled successfully and copied to {target_dir}")
         return f"""
         <div class="success-message">
-            <h4 style="color: green; font-weight: bold;">Redis {redis_version} Compiled Successfully</h4>
-            <p style="color: green;">Redis version {redis_version} has been extracted and compiled successfully.</p>
+            <h4 style="color: green; font-weight: bold;">Redis {sec.esc(redis_version)} Compiled Successfully</h4>
+            <p style="color: green;">Redis version {sec.esc(redis_version)} has been extracted and compiled successfully.</p>
             <div class="code-output" style="padding: 10px; border-left: 4px solid green;">
                 <p>✓ Package: {tar_path}</p>
                 <p>✓ Compiled in a temporary build area (removed afterwards)</p>
@@ -2475,14 +2459,11 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
         """
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4 style="color: orange; font-weight: bold;">Unexpected Error</h4>
             <p>An error occurred while extracting and compiling Redis:</p>
             <p style="color: orange;">{sec.safe_error(e)}</p>
-            <pre style="padding: 10px; border-left: 4px solid orange;">{trace}</pre>
         </div>
         """
 
@@ -2499,7 +2480,7 @@ def copy_redis_binary_remote_wv(server_ip, redis_version, source_dir):
     Returns:
         dict with success status and message
     """
-    dest_dir = f"{redisBinaryBase}redis-{redis_version}"
+    dest_dir = sec.path_inside(redisBinaryBase, f'redis-{redis_version}')
 
     mkdir_status, mkdir_output = runArgs(sshArgs(server_ip, 'mkdir -p ' + shq(dest_dir), options=(), compress=False))
     if mkdir_status != 0:
@@ -2534,7 +2515,7 @@ def copy_redis_binary_local_wv(redis_version, source_dir):
     Returns:
         dict with success status and message
     """
-    dest_dir = f"{redisBinaryBase}redis-{redis_version}"
+    dest_dir = sec.path_inside(redisBinaryBase, f'redis-{redis_version}')
 
     if os.path.abspath(source_dir) == os.path.abspath(dest_dir):
         return {'success': True, 'message': f'Redis {redis_version} is already in {dest_dir}'}
@@ -2670,7 +2651,7 @@ def start_server_nodes_wv(server_ip, redis_version):
 
         port_number = pareNode[1][0]
         if redis_node_ping_wv(server_ip, port_number, redis_version):
-            lines.append(f"<p>✓ Node {node_number} ({server_ip}:{port_number}) is already running</p>")
+            lines.append(f"<p>✓ Node {node_number} ({sec.esc(server_ip)}:{sec.esc(port_number)}) is already running</p>")
             continue
 
         redisDirMaker(server_ip, str(node_number))
@@ -2688,9 +2669,9 @@ def start_server_nodes_wv(server_ip, redis_version):
 
     for node_number, port_number in started:
         if (node_number, port_number) in not_responding:
-            lines.append(f"<p style='color: red;'>❌ Node {node_number} ({server_ip}:{port_number}) did not start</p>")
+            lines.append(f"<p style='color: red;'>❌ Node {node_number} ({sec.esc(server_ip)}:{sec.esc(port_number)}) did not start</p>")
         else:
-            lines.append(f"<p style='color: green;'>✅ Node {node_number} ({server_ip}:{port_number}) started</p>")
+            lines.append(f"<p style='color: green;'>✅ Node {node_number} ({sec.esc(server_ip)}:{sec.esc(port_number)}) started</p>")
 
     return {
         'success': not not_responding,
@@ -2728,7 +2709,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
             """
 
         # Construct source directory path
-        source_dir = f"{redisBinaryBase}redis-{redis_version}/"
+        source_dir = sec.path_inside(redisBinaryBase, f'redis-{redis_version}') + '/'
         tar_file = f"redis-{redis_version}.tar.gz"
 
         # Copying needs the compiled binary tree on this server.
@@ -2736,9 +2717,9 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
             return f"""
             <div class="error-message">
                 <p style="color: orange; font-weight: bold;">Source Directory Not Found</p>
-                <p>The Redis {redis_version} binaries directory was not found at:</p>
-                <p>{source_dir}</p>
-                <p>Please compile Redis {redis_version} first.</p>
+                <p>The Redis {sec.esc(redis_version)} binaries directory was not found at:</p>
+                <p>{sec.esc(source_dir)}</p>
+                <p>Please compile Redis {sec.esc(redis_version)} first.</p>
             </div>
             """
 
@@ -2769,7 +2750,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
 
         # Handle local servers - binaries already compiled locally
         for server_ip in local_servers:
-            results.append(f"<p>⏭️ Skipping local server {server_ip} - binaries already compiled locally</p>")
+            results.append(f"<p>⏭️ Skipping local server {sec.esc(server_ip)} - binaries already compiled locally</p>")
             skipped_servers += 1
 
         # Handle remote servers
@@ -2777,7 +2758,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
         for server_ip in remote_servers:
             # Check if server is reachable
             if not pingServer(server_ip):
-                results.append(f"<p style='color: orange;'>⚠️ Server {server_ip} is not reachable</p>")
+                results.append(f"<p style='color: orange;'>⚠️ Server {sec.esc(server_ip)} is not reachable</p>")
                 failed_copies += 1
                 continue
 
@@ -2788,26 +2769,26 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
             if compile_there:
                 # This server differs from the host: it compiles Redis itself
                 if not findRedisTarball(tar_file):
-                    results.append(f"<p style='color: red;'>❌ Redis tarball not found locally: {tar_file} (looked in {redisTarballDir()} and the working directory)</p>")
+                    results.append(f"<p style='color: red;'>❌ Redis tarball not found locally: {sec.esc(tar_file)} (looked in {redisTarballDir()} and the working directory)</p>")
                     failed_copies += 1
                     continue
 
-                results.append(f"<p>🔧 {server_ip} is {remote_platform} (this server: {local_platform}), compiling Redis {redis_version} there...</p>")
+                results.append(f"<p>🔧 {sec.esc(server_ip)} is {sec.esc(remote_platform)} (this server: {sec.esc(local_platform)}), compiling Redis {sec.esc(redis_version)} there...</p>")
 
                 compile_result = compile_redis_remote_wv(
                     server_ip, tar_file, redis_version, resolve_with_modules_wv(redis_version, with_modules))
 
                 if compile_result['success']:
-                    results.append(f"<p style='color: green;'>✅ Successfully compiled Redis {redis_version} on {server_ip}</p>")
+                    results.append(f"<p style='color: green;'>✅ Successfully compiled Redis {sec.esc(redis_version)} on {sec.esc(server_ip)}</p>")
                     successful_copies += 1
                     remote_compiled += 1
                     deployed_servers.append(server_ip)
                 else:
-                    results.append(f"<p style='color: red;'>❌ Failed to compile Redis {redis_version} on {server_ip}: {compile_result.get('message', 'Unknown error')}</p>")
+                    results.append(f"<p style='color: red;'>❌ Failed to compile Redis {sec.esc(redis_version)} on {sec.esc(server_ip)}: {compile_result.get('message', 'Unknown error')}</p>")
                     failed_copies += 1
             else:
                 if remote_platform is None:
-                    results.append(f"<p style='color: red;'>❌ Could not read the OS and CPU of {server_ip} over SSH.</p>")
+                    results.append(f"<p style='color: red;'>❌ Could not read the OS and CPU of {sec.esc(server_ip)} over SSH.</p>")
                     failed_copies += 1
                     continue
                 # A binary compiled here only runs on a server with the same OS and CPU
@@ -2818,7 +2799,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
                     continue
 
                 # Copy the already compiled binaries to the remote server.
-                results.append(f"<p>📦 Copying compiled Redis {redis_version} to remote server {server_ip} (same OS and CPU)...</p>")
+                results.append(f"<p>📦 Copying compiled Redis {sec.esc(redis_version)} to remote server {sec.esc(server_ip)} (same OS and CPU)...</p>")
 
                 copy_result = copy_redis_binary_remote_wv(server_ip, redis_version, source_dir)
 
@@ -2835,7 +2816,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
         # Skipped once the cluster exists, so a running cluster is not touched.
         if not os.path.isfile('paredicma.done'):
             for server_ip in deployed_servers:
-                results.append(f"<p>🚀 Starting Redis nodes on {server_ip}...</p>")
+                results.append(f"<p>🚀 Starting Redis nodes on {sec.esc(server_ip)}...</p>")
                 start_result = start_server_nodes_wv(server_ip, redis_version)
                 results.append(start_result['html'])
         else:
@@ -2865,14 +2846,11 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
         """
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4 style="color: orange; font-weight: bold;">Unexpected Error</h4>
             <p>An error occurred while distributing Redis binaries:</p>
             <p style="color: orange;">{sec.safe_error(e)}</p>
-            <pre style="padding: 10px; border-left: 4px solid orange;">{trace}</pre>
         </div>
         """
 
@@ -2977,14 +2955,13 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
                     
                     # Check Redis version if update was requested
                     if redis_version:
-                        version_cmd = redisConnectCmd(node['ip'], node['port'], ' info server | grep redis_version')
-                        version_status, version_output = subprocess.getstatusoutput(version_cmd)
+                        version_status, version_output = redisCliQuery(node['ip'], node['port'], ['info', 'server'], grep=['redis_version'])
                         if version_status == 0 and 'redis_version' in version_output:
                             current_version = version_output.split(':')[1].strip()
                             if current_version == redis_version:
                                 results.append(f"<span style='color: green;'>✓ Node {node_display} now running Redis {current_version}</span>")
                             else:
-                                results.append(f"<span style='color: orange;'>⚠ Node {node_display} running Redis {current_version} (expected {redis_version})</span>")
+                                results.append(f"<span style='color: orange;'>⚠ Node {node_display} running Redis {current_version} (expected {sec.esc(redis_version)})</span>")
                         else:
                             results.append(f"<span style='color: orange;'>⚠ Could not verify Redis version for {node_display}</span>")
                 else:
@@ -3053,14 +3030,11 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
         if 'original_binary_dir' in locals() and redis_version:
             redisBinaryDir = original_binary_dir
 
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4 style="color: red; font-weight: bold;">Unexpected Error</h4>
             <p>An error occurred during the slave node restart process:</p>
             <p style="color: red;">{sec.safe_error(e)}</p>
-            <pre style="padding: 10px; border-left: 4px solid red; max-height: 300px; overflow-y: auto;">{trace}</pre>
         </div>
         """
 
@@ -3079,18 +3053,18 @@ def update_redis_config_wv(new_redis_version):
             return f"""
             <div class="warning-message">
                 <h4 style="color: orange; font-weight: bold;">No Change Required</h4>
-                <p>The specified version is already the current version (Redis {new_redis_version}).</p>
+                <p>The specified version is already the current version (Redis {sec.esc(new_redis_version)}).</p>
             </div>
             """
 
         # Check if new binary directory exists
-        new_binary_dir = redisBinaryDir.replace(f'redis-{redisVersion}', f'redis-{new_redis_version}')
+        new_binary_dir = sec.path_inside(os.path.dirname(os.path.normpath(redisBinaryDir)), f'redis-{new_redis_version}') + '/'
         if not os.path.exists(new_binary_dir):
             return f"""
             <div class="error-message">
                 <h4 style="color: red; font-weight: bold;">Binary Directory Not Found</h4>
-                <p>The binary directory for Redis {new_redis_version} ({new_binary_dir}) does not exist.</p>
-                <p>Please compile Redis {new_redis_version} first.</p>
+                <p>The binary directory for Redis {sec.esc(new_redis_version)} ({sec.esc(new_binary_dir)}) does not exist.</p>
+                <p>Please compile Redis {sec.esc(new_redis_version)} first.</p>
             </div>
             """
 
@@ -3108,8 +3082,7 @@ def update_redis_config_wv(new_redis_version):
                 if pareNode[4]:  # If node is active
                     nodeIP = pareNode[0][0]
                     portNumber = pareNode[1][0]
-                    version_cmd = redisConnectCmd(nodeIP, portNumber, 'info server | grep redis_version')
-                    _, version_output = subprocess.getstatusoutput(version_cmd)
+                    _, version_output = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                     node_info.append(f"<tr><td>{i}</td><td>{sec.esc(nodeIP)}</td><td>{sec.esc(portNumber)}</td><td>{version_output.strip()}</td></tr>")
 
             node_table = f"""
@@ -3127,8 +3100,8 @@ def update_redis_config_wv(new_redis_version):
             return f"""
             <div class="success-message">
                 <h4 style="color: green; font-weight: bold;">Configuration Updated Successfully</h4>
-                <p>Redis version in configuration updated from {redisVersion} to {new_redis_version}.</p>
-                <p>Binary directory updated to: {new_binary_dir}</p>
+                <p>Redis version in configuration updated from {redisVersion} to {sec.esc(new_redis_version)}.</p>
+                <p>Binary directory updated to: {sec.esc(new_binary_dir)}</p>
                 <p>Current node versions:</p>
                 {node_table}
                 <p><strong>Note:</strong> To complete upgrade, switch masters and restart them to take effect.</p>
@@ -3142,13 +3115,10 @@ def update_redis_config_wv(new_redis_version):
             </div>
             """
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4 style="color: red; font-weight: bold;">Error Updating Configuration</h4>
             <p>Error: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 
@@ -3198,9 +3168,7 @@ def redisNodesVersionControl_wv():
                 continue
 
             # Get Redis version from the node
-            cmd_status, cmd_output = subprocess.getstatusoutput(
-                redisConnectCmd(nodeIP, portNumber, "info server | grep redis_version")
-            )
+            cmd_status, cmd_output = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
 
             if cmd_status != 0 or "redis_version" not in cmd_output:
                 node_version = "Error"
@@ -3301,13 +3269,10 @@ def redisNodesVersionControl_wv():
         return html_output
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4>Error Retrieving Version Information</h4>
             <p>An error occurred: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 
@@ -3436,8 +3401,8 @@ def get_cluster_preview_wv(replication_number=1):
                 <p>You need at least <strong>{required_nodes}</strong> nodes for this configuration:</p>
                 <ul>
                     <li>Minimum masters required: {min_masters}</li>
-                    <li>Replicas per master: {replication_number}</li>
-                    <li>Total nodes needed: {min_masters} × (1 + {replication_number}) = {required_nodes}</li>
+                    <li>Replicas per master: {sec.esc(replication_number)}</li>
+                    <li>Total nodes needed: {min_masters} × (1 + {sec.esc(replication_number)}) = {required_nodes}</li>
                     <li>Available active nodes: {total_nodes}</li>
                 </ul>
                 <p>Please add more nodes or reduce the replication factor.</p>
@@ -3462,7 +3427,7 @@ def get_cluster_preview_wv(replication_number=1):
                     <tr><td><strong>Total Active Nodes:</strong></td><td>{total_nodes}</td></tr>
                     <tr><td><strong>Master Nodes:</strong></td><td>{num_masters}</td></tr>
                     <tr><td><strong>Replica Nodes:</strong></td><td>{num_replicas}</td></tr>
-                    <tr><td><strong>Replication Factor:</strong></td><td>{replication_number}</td></tr>
+                    <tr><td><strong>Replication Factor:</strong></td><td>{sec.esc(replication_number)}</td></tr>
                     <tr><td><strong>Slots per Master:</strong></td><td>~{slots_per_master}</td></tr>
                     <tr><td><strong>Unique Servers:</strong></td><td>{len(servers)}</td></tr>
                     <tr><td><strong>Redis Version:</strong></td><td>{redisVersion}</td></tr>
@@ -3504,7 +3469,7 @@ def get_cluster_preview_wv(replication_number=1):
             html += f"""
                 <tr>
                     <td style="padding: 8px; border: 1px solid #ddd;">{idx + 1}</td>
-                    <td style="padding: 8px; border: 1px solid #ddd;">{node_ip}</td>
+                    <td style="padding: 8px; border: 1px solid #ddd;">{sec.esc(node_ip)}</td>
                     <td style="padding: 8px; border: 1px solid #ddd;">{node_port}</td>
                     <td style="padding: 8px; border: 1px solid #ddd;">{max_mem}</td>
                     <td style="padding: 8px; border: 1px solid #ddd;">{cpu_cores}</td>
@@ -3526,13 +3491,10 @@ def get_cluster_preview_wv(replication_number=1):
         return html
         
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4>Error Generating Preview</h4>
             <p>An error occurred: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 
@@ -3780,8 +3742,6 @@ def validate_cluster_nodes_wv():
         return results
         
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return {
             'valid': False,
             'errors': [sec.safe_error(e)],
@@ -3789,7 +3749,6 @@ def validate_cluster_nodes_wv():
             <div class="error-message">
                 <h4>❌ Validation Error</h4>
                 <p>An error occurred during validation: {sec.safe_error(e)}</p>
-                <pre>{trace}</pre>
             </div>
             """
         }
@@ -3857,7 +3816,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             return f"""
             <div class="error-message">
                 <h4 style="color: red;">❌ Insufficient Nodes</h4>
-                <p>You need at least {required_nodes} nodes for {replication_number} replica(s) per master.</p>
+                <p>You need at least {required_nodes} nodes for {sec.esc(replication_number)} replica(s) per master.</p>
                 <p>Available: {len(active_nodes)} active nodes.</p>
             </div>
             """
@@ -4139,7 +4098,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         
                             steps_html.append(f"""
                             <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                                ✓ Redis Cluster created successfully with {replication_number} replica(s) per master
+                                ✓ Redis Cluster created successfully with {sec.esc(replication_number)} replica(s) per master
                             </div>
                             """)
                         else:
@@ -4172,7 +4131,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         <ul>
                             <li>Active Nodes: {len(active_nodes)}</li>
                             <li>Unique Servers: {len(unique_servers)}</li>
-                            <li>Replication Factor: {replication_number}</li>
+                            <li>Replication Factor: {sec.esc(replication_number)}</li>
                             <li>Redis Version: {selected_version}</li>
                             <li>Marker File: paredicma.done created</li>
                         </ul>
@@ -4198,13 +4157,10 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             raise e
             
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <h4 style="color: red;">❌ Cluster Creation Failed</h4>
             <p>An unexpected error occurred: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 

@@ -4,6 +4,8 @@
 import re
 import shlex
 import subprocess
+
+import pareSecurity as sec
 from datetime import datetime
 
 import requests
@@ -53,7 +55,7 @@ def ollama_chat(prompt: str, model: str = None, timeout: int = 120, thinking: bo
     except requests.exceptions.Timeout:
         return "ERROR: Ollama request timed out after " + str(timeout) + "s."
     except Exception as e:
-        return f"ERROR: {str(e)}"
+        return f"ERROR: {sec.safe_error(e)}"
 
 
 def openai_chat(prompt: str, timeout: int = 120) -> str:
@@ -79,7 +81,7 @@ def openai_chat(prompt: str, timeout: int = 120) -> str:
     except requests.exceptions.Timeout:
         return "ERROR: OpenAI request timed out after " + str(timeout) + "s."
     except Exception as e:
-        return f"ERROR: {str(e)}"
+        return f"ERROR: {sec.safe_error(e)}"
 
 
 def azure_chat(prompt: str, timeout: int = 120) -> str:
@@ -110,7 +112,7 @@ def azure_chat(prompt: str, timeout: int = 120) -> str:
     except requests.exceptions.Timeout:
         return "ERROR: Azure OpenAI request timed out after " + str(timeout) + "s."
     except Exception as e:
-        return f"ERROR: {str(e)}"
+        return f"ERROR: {sec.safe_error(e)}"
 
 
 def ai_chat(prompt: str, timeout: int = 120, thinking: bool = False, num_ctx: int = None) -> str:
@@ -178,7 +180,7 @@ def gather_cluster_topology() -> dict:
             stderr=subprocess.DEVNULL, timeout=5
         ).decode().strip()
     except Exception as e:
-        return {"error": f"CLUSTER NODES failed: {e}"}
+        return {"error": f"CLUSTER NODES failed: {sec.safe_error(e)}"}
 
     masters = {}
     slaves = []
@@ -329,7 +331,7 @@ def get_raw_log_content(redisNode: str, line_count: int = 200) -> str:
     except subprocess.CalledProcessError as e:
         return f"ERROR: Could not read log file {log_path}: {e.output.decode()}"
     except Exception as e:
-        return f"ERROR: {str(e)}"
+        return f"ERROR: {sec.safe_error(e)}"
 
 
 # Log analysis limits: lines per node, 10 to 100. The prompt must fit COMBINED_NUM_CTX tokens together with the output.

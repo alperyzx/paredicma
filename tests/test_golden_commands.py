@@ -4,7 +4,8 @@ Shell commands after the hardening:
 * test_commands_equivalent_to_before  - for ordinary values every command is the same as before the hardening
   (tests/golden_commands.json was recorded from the old code). Commands are now argument lists (no local shell);
   they are compared word by word. Intended differences, already applied to the fixture: local pipelines such as
-  'ps -ef | grep ...' are now 'ps -ef' filtered in Python and 'cluster nodes | grep X' is filtered in Python.
+  'ps -ef | grep ...' are now 'ps -ef' filtered in Python, and every 'redis-cli ... | grep X' is a redis-cli argument
+  list whose output is filtered in Python (redisCliQuery); the comparison ignores the removed 'grep' stage.
   The 'sed' rewrite of a node config in restart-slaves-with-a-version was removed (see below).
 * test_hostile_values_never_execute   - the same functions get values such as '7001;touch /tmp/PWN_golden'. The
   commands they would run are executed for real (ssh replaced by a stub that runs its last argument in a local
@@ -53,6 +54,8 @@ def normalize(cmd):
             return ['RAW', cmd]
     if words[:1] == ['cd'] and words[2:3] == [';']:
         words = words[3:]                              # 'cd <dir>;prog' became cwd=<dir>
+    if '|' in words and words[words.index('|') + 1:][:1] == ['grep']:
+        words = words[:words.index('|')]               # 'redis-cli ... | grep X' is now filtered in Python (redisCliQuery)
     if words[:1] == ['env']:
         words = words[1:]                              # a local start runs 'env <redis-server> <conf>'
     if words[-2:] == ['>', '/dev/null']:

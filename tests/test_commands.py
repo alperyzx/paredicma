@@ -1,5 +1,6 @@
 import os
 import shlex
+import subprocess
 import sys
 import unittest
 
@@ -67,6 +68,24 @@ class ArgumentListHelpers(unittest.TestCase):
                                     '--no-auth-warning', '-a', 'p;w $x', 'SET', 'k', 'a b; touch x'])
         finally:
             pareFunc.redisPwdAuthentication, pareFunc.redisPwd, pareFunc.redisBinaryDir = saved
+
+    def test_redisCliQuery_filters_like_grep(self):
+        real = pareFunc.runArgs
+        text = 'role:master\nconnected_slaves:1\nslave0:ip=10.0.0.2,port=7002,state=online\nmaster_repl_offset:5'
+        try:
+            pareFunc.runArgs = lambda argv, **k: (0, text)
+            q = lambda **f: pareFunc.redisCliQuery('10.0.0.1', '7001', ['info', 'replication'], **f)
+            self.assertEqual(q(), (0, text))                                          # no filter: unchanged
+            self.assertEqual(q(grep=['role']), (0, 'role:master'))                    # | grep role
+            self.assertEqual(q(grep=['slave', 'online']), (0, 'slave0:ip=10.0.0.2,port=7002,state=online'))  # two greps
+            self.assertEqual(q(grep_any=['role:', 'offset']), (0, 'role:master\nmaster_repl_offset:5'))      # grep -e a -e b
+            self.assertEqual(q(grep=['master'], exclude=['offset']), (0, 'role:master'))                      # | grep -v
+            self.assertEqual(q(grep=['nothing']), (1, ''))                           # grep with no match: status 1
+            with self.assertRaises(subprocess.CalledProcessError):
+                pareFunc.redisCliOutput('10.0.0.1', '7001', ['info'], grep=['nothing'])
+            self.assertEqual(pareFunc.redisCliOutput('10.0.0.1', '7001', ['info'], grep=['role']), 'role:master')
+        finally:
+            pareFunc.runArgs = real
 
     def test_installedRedisServer_comes_from_the_listing(self):
         import tempfile

@@ -194,16 +194,28 @@ def shell_join(args):
     return ' '.join(shlex.quote(str(a)) for a in args)
 
 
+def path_inside(base, relative, what='path'):
+    """
+    base/relative, normalised ('..' resolved, symlinks left alone so a symlinked version directory keeps working).
+    The result has to stay inside base: no '..' that leaves it, no absolute relative part.
+    """
+    base_norm = os.path.normpath(str(base))
+    full = os.path.normpath(os.path.join(base_norm, str(relative)))
+    if full != base_norm and not full.startswith(base_norm + os.sep):
+        raise InputError(f'Invalid {what}.')
+    return full
+
+
 def safe_join(base, name, what='file name'):
-    """base/name for a plain file name: no directories, no '..', and the result stays inside base."""
+    """base/name for a plain file name (for files that are written): no directories, no '..', symlinks resolved."""
     name = _text(name, what)
     if not name or name in ('.', '..') or os.path.basename(name) != name or '\\' in name or '\x00' in name:
         raise InputError(f'Invalid {what}.')
-    base_real = os.path.realpath(base)
-    target = os.path.realpath(os.path.join(base_real, name))
-    if os.path.dirname(target) != base_real:
+    base_real = os.path.realpath(str(base))
+    full = os.path.realpath(os.path.join(base_real, name))
+    if not full.startswith(base_real + os.sep):
         raise InputError(f'Invalid {what}.')
-    return target
+    return full
 
 
 # ---------------------------------------------------------------------------

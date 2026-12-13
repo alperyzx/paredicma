@@ -443,8 +443,7 @@ def list_nodes():
         )
 
     # Query cluster nodes from the active node
-    cluster_cmd = f"{redisConnectCmd(contact_node[0], contact_node[1], 'CLUSTER NODES')}"
-    status, output = subprocess.getstatusoutput(cluster_cmd)
+    status, output = redisCliQuery(contact_node[0], contact_node[1], ['CLUSTER', 'NODES'])
 
     if status != 0:
         return Response(
@@ -923,10 +922,10 @@ async def monitor_cluster_state_info():
                 # Determine the color based on the cluster state
                 color = "green" if "ok" in cluster_state_info.lower() else "red"
                 # Append the cluster state information to the overall information
-                all_cluster_state_info += f"{css_style}<p style='color: {color};'>RedisNode: {nodeIP}:{portNumber} :: <b>{cluster_state_info}</b> </p>"
+                all_cluster_state_info += f"{css_style}<p style='color: {color};'>RedisNode: {sec.esc(nodeIP)}:{sec.esc(portNumber)} :: <b>{cluster_state_info}</b> </p>"
             else:
                 # Node is unreachable, add it to the response with a label
-                all_cluster_state_info += f"{css_style}<p style='color: gray;'>RedisNode: {nodeIP}:{portNumber} :: Unreachable</p>"
+                all_cluster_state_info += f"{css_style}<p style='color: gray;'>RedisNode: {sec.esc(nodeIP)}:{sec.esc(portNumber)} :: Unreachable</p>"
           except Exception as e:
             print(f"Error retrieving cluster information for RedisNode: {nodeIP}:{portNumber}")
             print(f"Error message: {str(e)}")
@@ -1044,9 +1043,7 @@ async def show_memory_usage():
 
             isPing = pingredisNode(node_ip, port_number)
             if isPing:
-                mem_status, mem_response = subprocess.getstatusoutput(
-                    redisConnectCmd(node_ip, port_number, 'info memory | grep -e "used_memory:" -e "maxmemory:"')
-                )
+                mem_status, mem_response = redisCliQuery(node_ip, port_number, ['info', 'memory'], grep_any=['used_memory:', 'maxmemory:'])
                 if mem_status == 0:
                     used_mem_byte = float(mem_response[12:mem_response.find('maxmemory:') - 1])
                     max_mem_byte = float(mem_response[mem_response.find('maxmemory:') + 10:])
@@ -2492,7 +2489,7 @@ async def monitor():
             <div class="button-container" style="margin-top: 10px;">
                 <label for="command">Command:</label>
                 <select id="command" name="command" onchange="fetchNodeInfo(new Event('submit', {{cancelable: true}}))">
-                    {''.join([f"<option value='{command}'>{command}</option>" for command in commandsAvailable])}
+                    {''.join([f"<option value='{sec.esc(command)}'>{sec.esc(command)}</option>" for command in commandsAvailable])}
                 </select>
             </div>
         </form>
@@ -2787,7 +2784,7 @@ async def manager():
         <form id="node-action-form" onsubmit="performNodeAction(event)">
             <label for="action">Select Action:</label>
             <select id="action" name="action" onchange="updateNodeListByAction()">
-                {''.join([f"<option value='{action.lower()}'>{action}</option>" for action in actionsAvailable])}
+                {''.join([f"<option value='{action.lower()}'>{sec.esc(action)}</option>" for action in actionsAvailable])}
             </select>
             <br><br>
             <label for="redisNodeAction">Select Node:</label>
@@ -3720,7 +3717,7 @@ async def manager_execute_command(command: str, only_masters: bool = False, wait
             <p>Command: <code>{sec.esc(command)}</code></p>
             <p>Only Masters: {"Yes" if only_masters else "No"}</p>
             <p>Cluster Mode: {"Yes" if cluster_mode else "No"}</p>
-            <p>Wait Seconds: {wait_seconds}</p>
+            <p>Wait Seconds: {sec.esc(wait_seconds)}</p>
             {command_results}
         </div>
         """
@@ -5354,8 +5351,7 @@ async def view_master_nodes_dropdown():
             return "<option value=''>No active master nodes found</option>"
 
         # Query the cluster for master nodes
-        cmd_status, cmd_output = subprocess.getstatusoutput(
-            redisConnectCmd(contact_node[0], contact_node[1], ' CLUSTER NODES | grep master'))
+        cmd_status, cmd_output = redisCliQuery(contact_node[0], contact_node[1], ['CLUSTER', 'NODES'], grep=['master'])
 
         if cmd_status != 0:
             return "<option value=''>Error retrieving master nodes</option>"
@@ -5407,7 +5403,7 @@ async def delete_node(nodeId: str, confirmed: bool = False):
                 return HTMLResponse(content=f"""
                 <div class="confirmation-needed">
                     <p>Are you sure you want to delete this node from the cluster?</p>
-                    <p><strong>Node:</strong> {sec.esc(nodeId)} - {serverIP}:{serverPORT}</p>
+                    <p><strong>Node:</strong> {sec.esc(nodeId)} - {sec.esc(serverIP)}:{sec.esc(serverPORT)}</p>
                     <p style='color: red;'>This operation cannot be undone!</p>
                     <div class="confirmation-buttons">
                         <button onclick="confirmDeleteNode('{sec.esc(nodeId)}')" class="confirm-btn">Yes, Delete Node</button>
@@ -5472,7 +5468,7 @@ async def maintain_slot_info():
                         return HTMLResponse(content=f"""
                         <div class="error-message">
                             <h4>Error Getting Slot Information</h4>
-                            <p>Error retrieving slot information from node {nodeIP}:{portNumber}</p>
+                            <p>Error retrieving slot information from node {sec.esc(nodeIP)}:{sec.esc(portNumber)}</p>
                             <p>Error details: {sec.safe_error(e)}</p>
                             <pre style="font-size: 12px;">(details are in the server log)</pre>
                         </div>
@@ -5564,8 +5560,7 @@ async def get_slaves_and_masters():
             return JSONResponse(content={"error": "No active Redis node found to query cluster information."})
         
         # Query cluster nodes
-        cluster_cmd = f"{redisConnectCmd(contact_node[0], contact_node[1], 'CLUSTER NODES')}"
-        status, output = subprocess.getstatusoutput(cluster_cmd)
+        status, output = redisCliQuery(contact_node[0], contact_node[1], ['CLUSTER', 'NODES'])
         
         if status != 0:
             return JSONResponse(content={"error": f"Failed to get cluster nodes: {output}"})
@@ -5643,8 +5638,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
             portNumber = pareNode[1][0]
             if pareNode[4] and pingredisNode(nodeIP, portNumber):
                 # Query cluster nodes to find the slave's address
-                cluster_cmd = f"{redisConnectCmd(nodeIP, portNumber, 'CLUSTER NODES')}"
-                status, output = subprocess.getstatusoutput(cluster_cmd)
+                status, output = redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'NODES'])
                 
                 if status == 0:
                     for line in output.strip().split('\n'):
@@ -5695,8 +5689,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
             nodeIP = pareNode[0][0]
             portNumber = pareNode[1][0]
             if pareNode[4] and pingredisNode(nodeIP, portNumber):
-                cluster_cmd = f"{redisConnectCmd(nodeIP, portNumber, 'CLUSTER NODES')}"
-                status, output = subprocess.getstatusoutput(cluster_cmd)
+                status, output = redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'NODES'])
                 if status == 0:
                     for line in output.strip().split('\n'):
                         parts = line.split()
@@ -5937,7 +5930,7 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
 @validated(kind="json", redis_version=sec.valid_version)
 async def verify_redis_binary(redis_version: str):
     """Check if the Redis binary exists for the specified version."""
-    binary_path = f"{redisBinaryBase}redis-{sec.esc(redis_version)}/src/redis-server"
+    binary_path = sec.path_inside(redisBinaryBase, f'redis-{redis_version}/src/redis-server')
     exists = os.path.isfile(binary_path)
     return {"exists": exists, "path": binary_path}
 

@@ -16,6 +16,8 @@ import contextlib
 import shlex
 import re
 
+import pareSecurity as sec
+
 
 def shq(value):
     """Quote a value so a shell sees it as one plain word."""
@@ -109,6 +111,33 @@ def installedRedisServer(version):
         if name == wanted and os.path.isfile(redisBinaryBase + name + '/src/redis-server'):
             return redisBinaryBase + name + '/src/redis-server'
     return None
+
+
+def redisCliQuery(nodeIP, portNumber, args, grep=(), grep_any=(), exclude=(), with_timeout=False, cluster_mode=False):
+    """
+    Run one redis-cli command as an argument list (no shell) and filter the output lines in Python the way the old
+    'redis-cli ... | grep ...' pipelines did: every word in grep must be in a line, one of grep_any, none of exclude.
+    Like the pipeline, the status is that of the last filter: 0 when a line is left, else 1. Returns (status, output).
+    """
+    status, output = runArgs(redisCliArgs(nodeIP, portNumber, args, cluster_mode=cluster_mode, with_timeout=with_timeout))
+    if not (grep or grep_any or exclude):
+        return status, output
+    lines = output.splitlines()
+    for word in grep:
+        lines = [l for l in lines if word in l]
+    if grep_any:
+        lines = [l for l in lines if any(word in l for word in grep_any)]
+    for word in exclude:
+        lines = [l for l in lines if word not in l]
+    return (0 if lines else 1), '\n'.join(lines)
+
+
+def redisCliOutput(nodeIP, portNumber, args, **filters):
+    """Like subprocess.check_output() for redisCliQuery: the output, or CalledProcessError when the status is not 0."""
+    status, output = redisCliQuery(nodeIP, portNumber, args, **filters)
+    if status != 0:
+        raise subprocess.CalledProcessError(status, 'redis-cli', output=output)
+    return output
 
 
 def localRedisProcess(processID, trailing_space=True):
@@ -409,8 +438,9 @@ def check_redis_build_requirements(serverIP=None, withModules=False, purpose='bu
     try:
         proc = subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=90)
     except Exception as e:
-        return {'ok': False, 'missing_required': [('check', str(e))], 'missing_optional': [], 'family': 'rhel',
-                'message': f'Could not check the build dependencies on {where}: {e}'}
+        print(f'check_redis_build_requirements: {e}', file=sys.stderr, flush=True)    # detail: server log only
+        return {'ok': False, 'missing_required': [('check', 'could not run the check')], 'missing_optional': [], 'family': 'rhel',
+                'message': f'Could not check the build dependencies on {where}.'}
     if proc.returncode != 0:
         if proc.returncode == 255 and not isLocal:
             reason = (f'SSH connection to {pareOSUser}@{serverIP} failed (server unreachable, or the SSH key '
@@ -717,7 +747,7 @@ def pingServer (nodeIP):
 
 
 def pingredisNode(nodeIP, portNumber):
-    pingStatus, pingResponse = subprocess.getstatusoutput(redisConnectCmdwithTimeout(nodeIP, portNumber, ' ping '))
+    pingStatus, pingResponse = redisCliQuery(nodeIP, portNumber, ['ping'], with_timeout=True)
     if pingStatus == 0 & pingResponse.find('PONG') > -1:
         return True
     else:
@@ -795,8 +825,7 @@ def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
 
 def isNodeMaster(nodeIP, nodeNumber, portNumber):
     queryRespond = '  master'
-    pingStatus, queryRespond = subprocess.getstatusoutput(
-        redisConnectCmd(nodeIP, portNumber, 'info replication | grep role '))
+    pingStatus, queryRespond = redisCliQuery(nodeIP, portNumber, ['info', 'replication'], grep=['role'])
     if queryRespond.find('master') > 0:
         return True
     else:
@@ -805,8 +834,7 @@ def isNodeMaster(nodeIP, nodeNumber, portNumber):
 
 
 def isNodeHasSlave(nodeIP, nodeNumber, portNumber):
-    pingStatus, pingResponse = subprocess.getstatusoutput(
-        redisConnectCmd(nodeIP, portNumber, ' info replication | grep connected_slaves '))
+    pingStatus, pingResponse = redisCliQuery(nodeIP, portNumber, ['info', 'replication'], grep=['connected_slaves'])
     if pingStatus == 0 & pingResponse.find(':0') > 0:
         return False
     else:
@@ -868,9 +896,8 @@ def clusterSlotBalanceMapper(balanceStrategy, maxSlotBarier):
             if isPing:
                 if contactNode == -1:
                     contactNode = nodeNumber
-                # spStatus,spResponse = subprocess.getstatusoutput(redisConnectCmd(nodeIP,portNumber,' CLUSTER NODES |  grep master |  grep myself | grep -v fail'))
-                spStatus, spRes = subprocess.getstatusoutput(
-                    redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES |  grep master |  grep myself | grep -v fail'))
+                # spStatus,spResponse = redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'NODES'], grep=['master', 'myself'], exclude=['fail'])
+                spStatus, spRes = redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'NODES'], grep=['master', 'myself'], exclude=['fail'])
                 if len(spRes) > 20:
                     spResponse += spRes + '\n'
     # break
@@ -1263,7 +1290,7 @@ def redisNodesVersionControl():
         if pareNode[4]:
             print(bcolors.BOLD + 'Node Number :' + str(
                 nodeNumber) + '  Node IP :' + nodeIP + '  Node Port :' + portNumber + bcolors.ENDC)
-            os.system(redisConnectCmd(nodeIP, portNumber, ' info server | grep  redis_version'))
+            print(redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])[1])
 
 
 def checkReplicationStatus():
@@ -1277,8 +1304,7 @@ def checkReplicationStatus():
             print(bcolors.BOLD + 'Node Number :' + str(
                 nodeNumber) + '  Node IP :' + nodeIP + '  Node Port :' + portNumber + bcolors.ENDC)
             if isNodeMaster(nodeIP, nodeNumber, portNumber):
-                pmdStatus, cmdResponse = subprocess.getstatusoutput(
-                    redisConnectCmd(nodeIP, portNumber, ' info replication'))
+                pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'replication'])
                 if cmdResponse.find('state=online') == -1:
                     retCRS = False
                     print(bcolors.WARNING + '!!! Master Node :' + str(
@@ -1318,14 +1344,12 @@ def restartAllMasters(newRedisVersion):
                 print(bcolors.BOLD + 'Node Number :' + str(
                     nodeNumber) + '  Node IP :' + nodeIP + '  Node Port :' + portNumber + bcolors.ENDC)
                 if isNodeMaster(nodeIP, nodeNumber, portNumber):
-                    pmdStatus, cmdResponse = subprocess.getstatusoutput(
-                        redisConnectCmd(nodeIP, portNumber, ' info server | grep  redis_version'))
+                    pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                     if cmdResponse.find(newRedisVersion) == -1:
                         stopNode(nodeIP, str(nodeNumber), portNumber)
                         startNode(nodeIP, str(nodeNumber), portNumber, dedicateCpuCores)
                         # sleep(2)
-                        pmdStatus, cmdResponse = subprocess.getstatusoutput(
-                            redisConnectCmd(nodeIP, portNumber, ' info server | grep  redis_version'))
+                        pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                         if cmdResponse.find(newRedisVersion) >= 0:
                             logWrite(pareLogFile,
                                      bcolors.OKGREEN + 'Master redis node started  with new version :' + newRedisVersion + bcolors.ENDC)
@@ -1361,13 +1385,11 @@ def restartAllSlaves(newRedisVersion):
             print(bcolors.BOLD + 'Node Number :' + str(
                 nodeNumber) + '  Node IP :' + nodeIP + '  Node Port :' + portNumber + bcolors.ENDC)
             if not isNodeMaster(nodeIP, nodeNumber, portNumber):
-                pmdStatus, cmdResponse = subprocess.getstatusoutput(
-                    redisConnectCmd(nodeIP, portNumber, ' info server | grep  redis_version'))
+                pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                 if cmdResponse.find(newRedisVersion) == -1:
                     stopNode(nodeIP, str(nodeNumber), portNumber)
                     startNode(nodeIP, str(nodeNumber), portNumber, dedicateCpuCores)
-                    pmdStatus, cmdResponse = subprocess.getstatusoutput(
-                        redisConnectCmd(nodeIP, portNumber, ' info server | grep  redis_version'))
+                    pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                     if cmdResponse.find(newRedisVersion) >= 0:
                         logWrite(pareLogFile,
                                  bcolors.BOLD + 'Slave redis node started  with new version :' + newRedisVersion)
@@ -1388,8 +1410,7 @@ def restartAllSlaves(newRedisVersion):
 def clusterStateInfo(nodeIP, nodeNumber, portNumber):
     print(bcolors.BOLD + '\nCluster State node ->' + str(
         nodeNumber) + ' node IP :' + nodeIP + ' node Port : ' + portNumber + '\n' + bcolors.ENDC)
-    pmdStatus, cmdResponse = subprocess.getstatusoutput(
-        redisConnectCmd(nodeIP, portNumber, ' cluster info | grep  cluster_state'))
+    pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['cluster', 'info'], grep=['cluster_state'])
     if cmdResponse.find('ok') >= 0:
         print(bcolors.OKGREEN + cmdResponse + bcolors.ENDC)
     else:
@@ -1398,7 +1419,7 @@ def clusterStateInfo(nodeIP, nodeNumber, portNumber):
 
 def clusterInfo(nodeIP, portNumber):
     print('\n------- Cluster Nodes -------\n')
-    os.system(redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES |  grep master'))
+    print(redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'NODES'], grep=['master'])[1])
     print('\nCluster Slots Check\n------------------------------------------ ')
     clStatus, clResponse = runArgs(redisClusterArgs('check', nodeIP + ':' + portNumber))
     print(bcolors.BOLD + clResponse[:clResponse.find('>>>')] + bcolors.ENDC)
@@ -1407,8 +1428,8 @@ def clusterInfo(nodeIP, portNumber):
 
 def slotInfo(nodeIP, portNumber):
     print('\n------- Cluster Slots -------\n')
-    os.system(redisConnectCmd(nodeIP, portNumber, ' CLUSTER SLOTS'))
-    os.system(redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES |  grep master'))
+    print(redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'SLOTS'])[1])
+    print(redisCliQuery(nodeIP, portNumber, ['CLUSTER', 'NODES'], grep=['master'])[1])
     print('\nCluster Slots Check\n------------------------------------------ ')
     clStatus, clResponse = runArgs(redisClusterArgs('check', nodeIP + ':' + portNumber))
     print(bcolors.BOLD + clResponse[:clResponse.find('>>>')] + bcolors.ENDC)
@@ -1431,8 +1452,7 @@ def funcNodesList():
                 masterNodeList += bcolors.OKGREEN + 'Node Number :' + str(
                     nodeNumber) + ' Server IP :' + nodeIP + ' Port:' + portNumber + ' UP\n' + bcolors.ENDC
             elif returnVal == 'S':
-                myStatus, myResponse = subprocess.getstatusoutput(redisConnectCmd(nodeIP, portNumber,
-                                                                                  ' info replication | grep  -e "master_host:" -e "master_port:" '))
+                myStatus, myResponse = redisCliQuery(nodeIP, portNumber, ['info', 'replication'], grep_any=['master_host:', 'master_port:'])
                 if myStatus == 0:
                     slaveNodeList += bcolors.OKBLUE + 'Node Number :' + str(
                         nodeNumber) + ' Server IP :' + nodeIP + ' Port:' + portNumber + ' UP   ' + bcolors.ENDC + bcolors.OKGREEN + ' -> ' + myResponse.replace(
@@ -1523,7 +1543,7 @@ def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
 
 def nodeInfo(nodeIP, nodeNumber, portNumber, infoCmd):
     retVal = 'Unknown'
-    listStatus, listResponse = subprocess.getstatusoutput(redisConnectCmd(nodeIP, portNumber, 'info ' + infoCmd))
+    listStatus, listResponse = redisCliQuery(nodeIP, portNumber, ['info'] + str(infoCmd).split())
     if listStatus == 0:
         retVal = listResponse
     else:
@@ -1533,8 +1553,8 @@ def nodeInfo(nodeIP, nodeNumber, portNumber, infoCmd):
 
 def slaveORMasterNode(nodeIP, portNumber):
     retVal = 'U'
-    listStatus, listResponse = subprocess.getstatusoutput(
-        redisConnectCmdwithTimeout(nodeIP, portNumber, 'cluster nodes | grep myself'))
+    listStatus, listResponse = redisCliQuery(
+        nodeIP, portNumber, ['cluster', 'nodes'], grep=['myself'], with_timeout=True)
     if listStatus == 0:
         if 'master' in listResponse:
             retVal = 'M'
@@ -1556,8 +1576,7 @@ def getMemoryBaseBalanceSlotNumbers():
         portNumber = pareNode[1][0]
         nodeNumber = nodeNumber + 1
         if pareNode[4]:
-            memStatus, memResponse = subprocess.getstatusoutput(
-                redisConnectCmd(nodeIP, portNumber, ' info memory | grep  -e "maxmemory:" '))
+            memStatus, memResponse = redisCliQuery(nodeIP, portNumber, ['info', 'memory'], grep=['maxmemory:'])
             if memStatus == 0 and isNodeMaster(nodeIP, nodeNumber, portNumber):
                 maxMemByte = float(memResponse[memResponse.find('maxmemory:') + 10:])
                 nodeListMem.append([nodeNumber, maxMemByte])
@@ -1589,8 +1608,7 @@ def showMemoryUsage():
         portNumber = pareNode[1][0]
         nodeNumber = nodeNumber + 1
         if pareNode[4]:
-            memStatus, memResponse = subprocess.getstatusoutput(
-                redisConnectCmd(nodeIP, portNumber, ' info memory | grep  -e "used_memory:" -e "maxmemory:" '))
+            memStatus, memResponse = redisCliQuery(nodeIP, portNumber, ['info', 'memory'], grep_any=['used_memory:', 'maxmemory:'])
             if memStatus == 0:
                 usedMemByte = float(memResponse[12:memResponse.find('maxmemory:') - 1])
                 maxMemByte = float(memResponse[memResponse.find('maxmemory:') + 10:])
@@ -1791,8 +1809,7 @@ def delPareNode(delNodeID):
             logWrite(pareLogFile, bcolors.WARNING + f'Warning: Node {delNodeID} ({serverIP}:{serverPORT}) is not responding. Will attempt to delete from cluster anyway.' + bcolors.ENDC)
 
         # Get the cluster node ID of the node we want to delete
-        pingStatus, queryRespond = subprocess.getstatusoutput(
-            redisConnectCmd(serverIP, serverPORT, ' cluster nodes | grep myself'))
+        pingStatus, queryRespond = redisCliQuery(serverIP, serverPORT, ['cluster', 'nodes'], grep=['myself'])
 
         if pingStatus == 0:
             queryRespondList = queryRespond.split(' ')
@@ -1958,7 +1975,7 @@ def getMasterNodesID():
         if pareNode[4]:
             isPing = pingredisNode(nodeIP, portNumber)
             if isPing:
-                os.system(redisConnectCmd(nodeIP, portNumber, ' cluster nodes | grep master'))
+                print(redisCliQuery(nodeIP, portNumber, ['cluster', 'nodes'], grep=['master'])[1])
                 break
 
 
@@ -2037,7 +2054,7 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
             logWrite(pareLogFile,
                      bcolors.BOLD + ':: ' + nodeIP + ' :: checking... -> redis node : ' + nodeNumber + bcolors.ENDC)
             sleep(5)
-            pingStatus, pingResponse = subprocess.getstatusoutput(redisConnectCmd(nodeIP, portNumber, ' ping '))
+            pingStatus, pingResponse = redisCliQuery(nodeIP, portNumber, ['ping'])
             if pingStatus == 0 & pingResponse.find('PONG') > -1:
                 logWrite(pareLogFile,
                          bcolors.OKGREEN + ':: ' + nodeIP + ' :: OK  -> redis node : ' + nodeNumber + bcolors.ENDC)
@@ -2053,18 +2070,18 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
             try:
                 # Verify directory and file permissions
                 if is_local_server(nodeIP):
-                    config_path = redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf'
+                    config_path = sec.path_inside(redisConfigDir, 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf')
                     if not os.path.exists(config_path):
                         logWrite(pareLogFile,
                                 bcolors.FAIL + 'ERROR: Config file does not exist: ' + config_path + bcolors.ENDC)
 
                     # Check if the binary exists
-                    if not os.path.exists(redis_binary_path):
+                    if local_binary is None:
                         logWrite(pareLogFile,
                                 bcolors.FAIL + 'ERROR: Redis server binary does not exist: ' + redis_binary_path + bcolors.ENDC)
 
                     # Try to get more info by running redis-server with the config directly
-                    check_cmd = [local_binary or redis_binary_path, config_path, '--test-conf']
+                    check_cmd = [local_binary or 'redis-server', config_path, '--test-conf']
                     logWrite(pareLogFile,
                             bcolors.BOLD + 'Running config check: ' + cmdText(check_cmd) + bcolors.ENDC)
                     check_status, check_output = runArgs(check_cmd)
@@ -2077,8 +2094,7 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
 
 def switchMasterSlave(nodeIP, nodeNumber, portNumber):
     if isNodeMaster(nodeIP, nodeNumber, portNumber):
-        processStatus, processResponse = subprocess.getstatusoutput(
-            redisConnectCmd(nodeIP, portNumber, ' info replication | grep slave0'))
+        processStatus, processResponse = redisCliQuery(nodeIP, portNumber, ['info', 'replication'], grep=['slave0'])
         spStatus = 1
         if processResponse.find('online') > 0:
             cutCursor1 = processResponse.find('ip=')
@@ -2092,13 +2108,13 @@ def switchMasterSlave(nodeIP, nodeNumber, portNumber):
             slavePort = processResponse[:cutCursor4]
             logWrite(pareLogFile,
                      bcolors.WARNING + 'Master/slave switch process is starting... This might take some times' + bcolors.ENDC)
-            spStatus, spResponse = subprocess.getstatusoutput(redisConnectCmd(slaveIP, slavePort, ' CLUSTER FAILOVER '))
+            spStatus, spResponse = redisCliQuery(slaveIP, slavePort, ['CLUSTER', 'FAILOVER'])
             # sleep(20)
             if spStatus == 0:
                 turnWhile = True
                 while turnWhile:
-                    spStat, spResp = subprocess.getstatusoutput(
-                        redisConnectCmdwithTimeout(slaveIP, slavePort, ' INFO replication '))
+                    spStat, spResp = redisCliQuery(
+                        slaveIP, slavePort, ['INFO', 'replication'], with_timeout=True)
                     if spResp.find('role:master') > -1:
                         turnWhile = False
                         logWrite(pareLogFile, bcolors.OKGREEN + 'Switch master/slave command successed.' + bcolors.ENDC)
@@ -2174,8 +2190,7 @@ def killNode(nodeIP, nodeNumber, portNumber):
         # This is a slave node, no need to confirm
         killNode = 'YES'
 
-    processStatus, processResponse = subprocess.getstatusoutput(
-        redisConnectCmd(nodeIP, portNumber, ' info server | grep process_id:'))
+    processStatus, processResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['process_id:'])
     prCursor = processResponse.find('process_id:')
     processID = processResponse[prCursor + 11:].strip()  # Extract process ID
     if not validPid(processID):
@@ -2231,8 +2246,7 @@ def kill_node_non_interactive(nodeIP, nodeNumber, portNumber):
     processID = 'NULL'
 
     # Get the process ID
-    processStatus, processResponse = subprocess.getstatusoutput(
-        redisConnectCmd(nodeIP, portNumber, ' info server | grep process_id:'))
+    processStatus, processResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['process_id:'])
 
     if processStatus == 0 and 'process_id:' in processResponse:
         prCursor = processResponse.find('process_id:')
@@ -2331,15 +2345,22 @@ def findRedisTarball(name):
     base = os.path.basename(str(name))
     if not re.fullmatch(r'redis-[0-9][A-Za-z0-9._-]{0,48}\.tar\.gz', base):
         return None    # only real Redis release file names are ever looked up
-    for candidate in (os.path.join(redisTarballDir(), base), str(name), base):
-        if candidate and os.path.isfile(candidate):
+    candidates = [sec.path_inside(redisTarballDir(), base), sec.path_inside(os.getcwd(), base)]
+    explicit = str(name)
+    if os.path.isabs(explicit):         # an absolute path is honoured only below the binary base directory
+        try:
+            candidates.insert(1, sec.path_inside(redisBinaryBase, os.path.relpath(explicit, redisBinaryBase)))
+        except sec.InputError:
+            pass
+    for candidate in candidates:
+        if os.path.isfile(candidate):
             return os.path.abspath(candidate)
     return None
 
 
 def redisBuiltTree(version):
     """Directory of the finished build of a Redis version (with trailing slash)."""
-    return redisBinaryBase + 'redis-' + version + '/'
+    return sec.path_inside(redisBinaryBase, 'redis-' + str(version)) + '/'
 
 
 def redisBuiltWithModules(version):
@@ -2392,7 +2413,7 @@ def buildAndPublishRedis(tarPath, version, withModules=None, afterBuild=None):
     target = redisBuiltTree(version)
     with redisBuildArea() as stage:
         extractStatus, extractOutput = runArgs(['tar', '-xzf', tarPath, '-C', stage])
-        tree = os.path.join(stage, 'redis-' + version)
+        tree = sec.path_inside(stage, 'redis-' + version)
         if extractStatus != 0 or not os.path.isdir(tree):
             reason = extractOutput if extractStatus != 0 else f'the package does not contain a redis-{version} folder'
             return {'ok': False, 'step': 'extract', 'message': f'Failed to extract {os.path.basename(tarPath)}: {reason}',
