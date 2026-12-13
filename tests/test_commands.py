@@ -150,6 +150,19 @@ class ConfigFileWriting(unittest.TestCase):
             for n, v in saved.items():
                 setattr(pareFunc, n, v)
 
+    def test_redisConfText_is_pure_and_pins_the_data_directory(self):
+        pareFunc.pareTmpDir = self.root + 'tmp-must-stay-empty/'
+        saved = pareFunc.redisDataDir
+        try:
+            pareFunc.redisDataDir = '/data/u/projects/demo/'
+            text = pareFunc.redisConfText('10.0.0.1', '3', '7003', '50mb')
+        finally:
+            pareFunc.redisDataDir = saved
+        self.assertIn('dir "/data/u/projects/demo/"\n', text)       # rdb and aof must not depend on the start directory
+        self.assertIn('bind 10.0.0.1\nport 7003\n', text)
+        self.assertIn('maxmemory 50mb', text)
+        self.assertFalse(os.path.exists(self.root + 'tmp-must-stay-empty'))      # nothing was written
+
     def test_a_failed_write_is_reported_not_ignored(self):
         open(self.root + 'a-file', 'w').close()
         pareFunc.pareTmpDir = self.root + 'a-file/sub/'              # cannot be created: its parent is a file
