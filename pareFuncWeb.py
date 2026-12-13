@@ -242,9 +242,9 @@ def serverInfo_wv(serverIP):
             {getredisnodeInfo_wv(serverIP)}
             """
         else:
-            html_content = f"<p> {serverIP} SSH connection not working!</p>"
+            html_content = f"<p> {sec.esc(serverIP)} SSH connection not working!</p>"
     else:
-        html_content = f"<p> Server: {serverIP} Unreachable !!!!</p>"
+        html_content = f"<p> Server: {sec.esc(serverIP)} Unreachable !!!!</p>"
 
     return html_content
 
@@ -274,13 +274,13 @@ def getredisnodeInfo_wv(serverIP):
                     returnVal = slaveORMasterNode(serverIP, portNumber)
                     nodenumber = nodenumbers.pop(0)
                     if returnVal == 'M':
-                        redisnodeInfo += f"<p class='server-info-line server-info-master'> Server IP: {serverIP} | Node Number: {nodenumber} | Port: {portNumber} | Status: UP</p>"
+                        redisnodeInfo += f"<p class='server-info-line server-info-master'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumber} | Port: {sec.esc(portNumber)} | Status: UP</p>"
                     elif returnVal == 'S':
-                        redisnodeInfo += f"<p class='server-info-line server-info-slave'> Server IP: {serverIP} | Node Number: {nodenumber} | Port: {portNumber} | Status: UP</p>"
+                        redisnodeInfo += f"<p class='server-info-line server-info-slave'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumber} | Port: {sec.esc(portNumber)} | Status: UP</p>"
                     else:
-                        redisnodeInfo += f"<p class='server-info-line server-info-down'> Server IP: {serverIP} | Node Number: {nodenumber} | Port: {portNumber} | Status: DOWN</p>"
+                        redisnodeInfo += f"<p class='server-info-line server-info-down'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumber} | Port: {sec.esc(portNumber)} | Status: DOWN</p>"
                 else:
-                    redisnodeInfo += f"<p class='server-info-line server-info-unknown'> Server IP: {serverIP} | Node Number: {nodenumbers.pop(0)} | Port: {portNumber} | Status: Unknown</p>"
+                    redisnodeInfo += f"<p class='server-info-line server-info-unknown'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumbers.pop(0)} | Port: {sec.esc(portNumber)} | Status: Unknown</p>"
     return redisnodeInfo
 
 
@@ -508,9 +508,9 @@ def clusterStateInfo_wv(nodeIP, portNumber):
 
         except subprocess.CalledProcessError as e:
             # Handle errors gracefully
-            cluster_info = f"<p>Error retrieving cluster information for Node IP: {nodeIP}, Port: {portNumber}</p>"
+            cluster_info = f"<p>Error retrieving cluster information for Node IP: {sec.esc(nodeIP)}, Port: {sec.esc(portNumber)}</p>"
     else:
-        cluster_info = f"<p>Server Unreachable!: {nodeIP}</p>"
+        cluster_info = f"<p>Server Unreachable!: {sec.esc(nodeIP)}</p>"
 
     return cluster_info
 
@@ -602,7 +602,7 @@ def node_action_wv(redisNode, action, confirmed=False):
                 break
 
         if not node_details:
-            return f"<p style='color: red;'>Error: Node {redisNode} not found or is inactive in configuration.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} not found or is inactive in configuration.</p>"
 
         dedicateCpuCores = node_details[2][0]
         node_num_str = str(node_index)
@@ -726,7 +726,7 @@ def node_action_wv(redisNode, action, confirmed=False):
                 result_message += f" Final status: {status_span}."
 
             # Format captured logs - only show if there are actual logs
-            log_output = "<br>".join(log_messages).replace('\n', '<br>')  # Ensure newlines are breaks
+            log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")  # Ensure newlines are breaks
             
             # Only include logs section if there's actual content
             logs_section = ""
@@ -745,8 +745,8 @@ def node_action_wv(redisNode, action, confirmed=False):
             # Restore original logWrite in case of error
             logWrite = original_logWrite
             # Format captured logs even in case of error
-            log_output_error = "<br>".join(log_messages).replace('\n', '<br>')
-            return f"<p style='color: red;'>Error {action_gerund} node {redisNode}: {e}</p><pre>{log_output_error}</pre>"
+            log_output_error = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
+            return f"<p style='color: red;'>Error {action_gerund} node {sec.esc(redisNode)}: {sec.safe_error(e)}</p><pre>{log_output_error}</pre>"
 
     except Exception as e:
         return f"<p style='color: red;'>An unexpected error occurred: {e}</p>"
@@ -778,12 +778,12 @@ def switch_master_slave_wv(redisNode):
                 break
 
         if not node_details:
-            return f"<p style='color: red;'>Error: Node {redisNode} not found or is inactive in configuration.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} not found or is inactive in configuration.</p>"
 
         # Check if the node is a master
         is_master = slaveORMasterNode(nodeIP, portNumber) == 'M'
         if not is_master:
-            return f"<p style='color: red;'>Error: Node {redisNode} is not a master node. Only master nodes can be switched with slaves.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} is not a master node. Only master nodes can be switched with slaves.</p>"
 
         # Check if the master has slaves
         has_slave = False
@@ -796,10 +796,10 @@ def switch_master_slave_wv(redisNode):
             has_slave = True
             slave_info = processResponse
         else:
-            return f"<p style='color: red;'>Error: Master node {redisNode} has no slaves available for failover. Cannot perform master/slave switch.</p>"
+            return f"<p style='color: red;'>Error: Master node {sec.esc(redisNode)} has no slaves available for failover. Cannot perform master/slave switch.</p>"
 
         if not has_slave:
-            return f"<p style='color: red;'>Error: Master node {redisNode} has no slaves. Cannot perform master/slave switch.</p>"
+            return f"<p style='color: red;'>Error: Master node {sec.esc(redisNode)} has no slaves. Cannot perform master/slave switch.</p>"
 
         # Extract slave information for display
         cutCursor1 = slave_info.find('ip=')
@@ -846,7 +846,7 @@ def switch_master_slave_wv(redisNode):
 
             if switch_successful:
                 # Format captured logs
-                log_output = "<br>".join(log_messages).replace('\n', '<br>')
+                log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
 
                 return f"""
                 <div style="margin-bottom: 20px;">
@@ -860,7 +860,7 @@ def switch_master_slave_wv(redisNode):
                 </div>
                 """
             else:
-                log_output = "<br>".join(log_messages).replace('\n', '<br>')
+                log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
                 return f"""
                 <p style='color: red; font-weight: bold;'>Failed to switch master/slave roles.</p>
                 <p>Current roles: {nodeIP}:{portNumber} is {new_slave_role}, {slaveIP}:{slavePort} is {new_master_role}</p>
@@ -872,7 +872,7 @@ def switch_master_slave_wv(redisNode):
             # Restore original logWrite in case of error
             logWrite = original_logWrite
             # Format captured logs even in case of error
-            log_output_error = "<br>".join(log_messages).replace('\n', '<br>')
+            log_output_error = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
             return f"<p style='color: red;'>Error during master/slave switch: {e}</p><pre>{log_output_error}</pre>"
 
     except Exception as e:
@@ -915,7 +915,7 @@ def change_config_wv(redisNode, parameter, value, persist=False):
 
         # Check if node is reachable
         if not pingredisNode(nodeIP, portNumber):
-            return f"<p style='color: red;'>Error: Cannot connect to node {redisNode}.</p>"
+            return f"<p style='color: red;'>Error: Cannot connect to node {sec.esc(redisNode)}.</p>"
 
         # Execute the CONFIG SET command
         cmd_status, cmd_response = subprocess.getstatusoutput(
@@ -1088,14 +1088,14 @@ def save_single_node_config(nodeIP, portNumber):
     try:
         # Check if node is reachable
         if not pingredisNode(nodeIP, portNumber):
-            return f"<p style='color: red;'>Error: Cannot connect to node {nodeIP}:{portNumber}.</p>"
+            return f"<p style='color: red;'>Error: Cannot connect to node {sec.esc(nodeIP)}:{sec.esc(portNumber)}.</p>"
 
         # Execute the CONFIG REWRITE command
         cmd_status, cmd_response = subprocess.getstatusoutput(
             redisConnectCmd(nodeIP, portNumber, ' CONFIG REWRITE'))
 
         if cmd_status == 0 and 'OK' in cmd_response:
-            return f"<p style='color: green;'>Successfully saved configuration for {nodeIP}:{portNumber} to redis.conf</p>"
+            return f"<p style='color: green;'>Successfully saved configuration for {sec.esc(nodeIP)}:{sec.esc(portNumber)} to redis.conf</p>"
         else:
             return f"<p style='color: red;'>Failed to save configuration for {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.esc(cmd_response)}</p>"
 
@@ -1132,7 +1132,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                     # Is this a slave node?
                     if slaveORMasterNode(nodeIP, portNumber) == 'S':
                         # Perform restart
-                        results.append(f"<p>Restarting slave node {nodeIP}:{portNumber} (Node #{node_index})...</p>")
+                        results.append(f"<p>Restarting slave node {sec.esc(nodeIP)}:{sec.esc(portNumber)} (Node #{node_index})...</p>")
 
                         try:
                             # Store original logWrite function
@@ -1158,14 +1158,14 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                             restarted_nodes.append(f"Node#{node_index} ({nodeIP}:{portNumber})")
 
                             # Format log messages
-                            log_output = "<br>".join([msg for msg in log_messages if msg])
+                            log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
                             results.append(f"<div style='margin-left: 20px; padding: 10px;'>{log_output}</div>")
 
                             # Add status check
                             if pingredisNode(nodeIP, portNumber):
-                                results.append(f"<p style='color: green;'>Node {nodeIP}:{portNumber} restarted successfully.</p>")
+                                results.append(f"<p style='color: green;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} restarted successfully.</p>")
                             else:
-                                results.append(f"<p style='color: red;'>Node {nodeIP}:{portNumber} failed to restart!</p>")
+                                results.append(f"<p style='color: red;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} failed to restart!</p>")
 
                             # Wait between restarts if specified
                             if wait_seconds > 0 and node_index < len(pareNodes):
@@ -1175,7 +1175,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                         except Exception as e:
                             # Restore original logWrite in case of error
                             globals()['logWrite'] = original_logWrite
-                            results.append(f"<p style='color: red;'>Error restarting node {nodeIP}:{portNumber}: {sec.safe_error(e)}</p>")
+                            results.append(f"<p style='color: red;'>Error restarting node {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.safe_error(e)}</p>")
 
         # Then restart master nodes if requested
         if restart_masters:
@@ -1193,11 +1193,11 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                             # Check if we've already restarted this node (might have been promoted from slave)
                             node_key = f"Node#{node_index} ({nodeIP}:{portNumber})"
                             if node_key in restarted_nodes:
-                                results.append(f"<p>Skipping master node {nodeIP}:{portNumber} (Node #{node_index}) - already restarted.</p>")
+                                results.append(f"<p>Skipping master node {sec.esc(nodeIP)}:{sec.esc(portNumber)} (Node #{node_index}) - already restarted.</p>")
                                 continue
 
                             # Perform restart
-                            results.append(f"<p>Restarting master node {nodeIP}:{portNumber} (Node #{node_index})...</p>")
+                            results.append(f"<p>Restarting master node {sec.esc(nodeIP)}:{sec.esc(portNumber)} (Node #{node_index})...</p>")
 
                             try:
                                 # Store original logWrite function
@@ -1230,14 +1230,14 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                                 globals()['logWrite'] = original_logWrite
 
                                 # Format log messages
-                                log_output = "<br>".join([msg for msg in log_messages if msg])
+                                log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
                                 results.append(f"<div style='margin-left: 20px; padding: 10px;'>{log_output}</div>")
 
                                 # Add status check
                                 if pingredisNode(nodeIP, portNumber):
-                                    results.append(f"<p style='color: green;'>Node {nodeIP}:{portNumber} restarted successfully.</p>")
+                                    results.append(f"<p style='color: green;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} restarted successfully.</p>")
                                 else:
-                                    results.append(f"<p style='color: red;'>Node {nodeIP}:{portNumber} failed to restart!</p>")
+                                    results.append(f"<p style='color: red;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} failed to restart!</p>")
 
                                 # Wait between restarts if specified
                                 if wait_seconds > 0 and node_index < len(pareNodes):
@@ -1247,7 +1247,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                             except Exception as e:
                                 # Restore original logWrite in case of error
                                 globals()['logWrite'] = original_logWrite
-                                results.append(f"<p style='color: red;'>Error restarting node {nodeIP}:{portNumber}: {sec.safe_error(e)}</p>")
+                                results.append(f"<p style='color: red;'>Error restarting node {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.safe_error(e)}</p>")
 
         # Check final cluster state
         results.append("<h3>Final Cluster State</h3>")
@@ -1473,7 +1473,7 @@ def show_redis_log_wv(redisNode, line_count=50):
 
         # Check if server is reachable
         if not pingServer(nodeIP):
-            return f"<p style='color: red;'>Error: Server {nodeIP} is not reachable.</p>"
+            return f"<p style='color: red;'>Error: Server {sec.esc(nodeIP)} is not reachable.</p>"
 
         # Get the log content
         # Check if node is on local server using the comprehensive detection
@@ -1557,6 +1557,17 @@ def add_delete_node_wv(operation, node_info=None):
             nodeType = node_info.get('nodeType', '')
             masterID = node_info.get('masterID', '')
 
+            # Strict validation: these values end up in a shell command and in pareNodeList.py (executable Python)
+            try:
+                serverIP = sec.valid_host(serverIP, 'server IP')
+                serverPORT = sec.valid_port(serverPORT)
+                maxMemSize = sec.valid_memory(maxMemSize)
+                cpuCoreIDs = sec.valid_cpu_list(cpuCoreIDs)
+                nodeType = sec.valid_choice(nodeType, ('master', 'slave-specific'), 'node type')
+                masterID = sec.valid_node_id(masterID) if masterID else ''
+            except sec.InputError as e:
+                return f"<p style='color: red;'>Error: {sec.esc(e)}</p>"
+
             # Input validation
             if not validIP(serverIP):
                 return "<p style='color: red;'>Error: Invalid server IP</p>"
@@ -1628,7 +1639,7 @@ def add_delete_node_wv(operation, node_info=None):
                         globals()['logWrite'] = original_logWrite
 
                         # Format captured logs
-                        log_output = "<br>".join([msg for msg in log_messages if msg])
+                        log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                         return f"""
                         <div>
@@ -1651,7 +1662,7 @@ def add_delete_node_wv(operation, node_info=None):
                         globals()['logWrite'] = original_logWrite
 
                         # Format captured logs
-                        log_output = "<br>".join([msg for msg in log_messages if msg])
+                        log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                         return f"""
                         <div>
@@ -1675,7 +1686,7 @@ def add_delete_node_wv(operation, node_info=None):
                     globals()['logWrite'] = original_logWrite
 
                     # Format captured logs
-                    log_output = "<br>".join([msg for msg in log_messages if msg])
+                    log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                     return f"""
                     <div>
@@ -1703,7 +1714,7 @@ def add_delete_node_wv(operation, node_info=None):
                     globals()['logWrite'] = original_logWrite
 
                     # Format captured logs
-                    log_output = "<br>".join([msg for msg in log_messages if msg])
+                    log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                     return f"""
                     <div>
@@ -1740,7 +1751,7 @@ def add_delete_node_wv(operation, node_info=None):
 
                 if result:
                     # Add node to pareNodes
-                    nodeStr = f"pareNodes.append([['{serverIP}'],['{serverPORT}'],['{cpuCoreIDs}'],['{maxMemSize}'],True])"
+                    nodeStr = f"pareNodes.append([[{serverIP!r}],[{serverPORT!r}],[{cpuCoreIDs!r}],[{maxMemSize!r}],True])"
                     fileAppendWrite("pareNodeList.py", f'\n#### This node was added by paredicma web UI at {get_datetime()}\n{nodeStr}')
 
                     # Reload the node configuration
@@ -1753,17 +1764,17 @@ def add_delete_node_wv(operation, node_info=None):
                     <div>
                         <p style='color: green;'>Successfully added node to cluster</p>
                         <ul>
-                            <li><strong>IP:PORT:</strong> {serverIP}:{serverPORT}</li>
-                            <li><strong>Type:</strong> {type_info}</li>
-                            <li><strong>Memory:</strong> {maxMemSize}</li>
-                            <li><strong>CPU Cores:</strong> {cpuCoreIDs}</li>
+                            <li><strong>IP:PORT:</strong> {sec.esc(serverIP)}:{sec.esc(serverPORT)}</li>
+                            <li><strong>Type:</strong> {sec.esc(type_info)}</li>
+                            <li><strong>Memory:</strong> {sec.esc(maxMemSize)}</li>
+                            <li><strong>CPU Cores:</strong> {sec.esc(cpuCoreIDs)}</li>
                         </ul>
                         <p>The node has been added to the Redis cluster and the configuration has been updated.</p>
                     </div>
                     """
                 else:
                     # Format captured logs
-                    log_output = "<br>".join([msg for msg in log_messages if msg])
+                    log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                     return f"""
                     <div>
@@ -1855,7 +1866,7 @@ def add_delete_node_wv(operation, node_info=None):
                 globals()['logWrite'] = original_logWrite
 
                 # Format log messages
-                log_output = "<br>".join([msg for msg in log_messages if msg])
+                log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                 if deletion_successful:
                     # Update pareNodeList.py file
@@ -2072,7 +2083,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             # Check result and format the response
             if result:
                 # Format captured logs
-                log_output = "<br>".join([msg.replace('\n', '<br>') for msg in log_messages])
+                log_output = "<br>".join([sec.esc(msg).replace("\n", "<br>") for msg in log_messages])
 
                 return f"""
                 <div class="response-container">
@@ -2087,7 +2098,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 """
             else:
                 # Format captured logs for error case
-                log_output = "<br>".join([msg.replace('\n', '<br>') for msg in log_messages])
+                log_output = "<br>".join([sec.esc(msg).replace("\n", "<br>") for msg in log_messages])
 
                 return f"""
                 <div class="error-message">
@@ -3110,6 +3121,7 @@ def update_redis_config_wv(new_redis_version):
     Update Redis version in configuration files for web UI.
     """
     try:
+        new_redis_version = sec.valid_version(new_redis_version)
         # Get current configuration
         from pareConfig import redisVersion, redisBinaryDir
 
@@ -3149,7 +3161,7 @@ def update_redis_config_wv(new_redis_version):
                     portNumber = pareNode[1][0]
                     version_cmd = redisConnectCmd(nodeIP, portNumber, 'info server | grep redis_version')
                     _, version_output = subprocess.getstatusoutput(version_cmd)
-                    node_info.append(f"<tr><td>{i}</td><td>{nodeIP}</td><td>{portNumber}</td><td>{version_output.strip()}</td></tr>")
+                    node_info.append(f"<tr><td>{i}</td><td>{sec.esc(nodeIP)}</td><td>{sec.esc(portNumber)}</td><td>{version_output.strip()}</td></tr>")
 
             node_table = f"""
             <table>
