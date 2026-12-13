@@ -124,8 +124,10 @@ html[data-theme="dark"] .node-list, html[data-theme="dark"] .section-toolbar { -
 .nl-table th { text-align:left; padding:3px 8px; border-bottom:1px solid var(--nl-border); font-size:.85em; color:var(--nl-muted); }
 .nl-table td { padding:3px 8px; border-bottom:1px solid var(--nl-chip-border); vertical-align:middle; }
 .nl-table tr:hover td { background:var(--nl-chip); }
-.nl-table .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
-.nl-table code, .nl-table .mono { font-family:monospace; font-size:.9em; }
+.nl-table .num { text-align:right; white-space:nowrap; }
+.nl-table td.num { font-family:monospace; font-size:.9em; }   /* the numbers, not the column headers */
+.nl-table code, .nl-table .mono, .nl-table .nl-chip { font-family:monospace; font-size:.9em; }   /* same font for every address in a table */
+.nl-table .nl-chip { padding:1px 6px; }
 .nl-role { font-size:.8em; font-weight:bold; padding:1px 6px; border-radius:3px; color:#fff; }
 .nl-role.m { background:#2196F3; } .nl-role.s { background:#4CAF50; } .nl-role.x { background:#9e9e9e; }
 .nl-meter { display:inline-block; vertical-align:middle; width:70px; height:8px; background:var(--nl-chip-border); border-radius:4px; overflow:hidden; margin-right:6px; }
@@ -299,7 +301,7 @@ def memory_usage_html_wv(rows):
             continue
         p = usage(row)
         meter = (f'<span class="nl-meter"><span style="width:{min(p, 100):.0f}%;background:{colour(p)}"></span></span>'
-                 f'<span style="color:{colour(p)}">{p:.0f}%</span>') if p is not None else '<span class="nl-none">no limit</span>'
+                 f'<span class="mono" style="color:{colour(p)}">{p:.0f}%</span>') if p is not None else '<span class="nl-none">no limit</span>'
         html += (f'<tr><td class="mono">{sec.esc(row["address"])}</td><td><span class="nl-role {role_class}">{role_text}</span></td>'
                  f'<td class="num">{human_bytes(row["used"])}</td>'
                  f'<td class="num">{human_bytes(row["max"]) if row["max"] else "–"}</td><td>{meter}</td></tr>')
