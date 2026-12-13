@@ -23,6 +23,9 @@ import subprocess
 from time import sleep  # Import sleep
 from contextlib import asynccontextmanager
 import pareAuth
+import pareSecurity as sec
+import functools
+import inspect
 
 @asynccontextmanager
 async def _lifespan(app):
@@ -38,6 +41,81 @@ app = FastAPI(lifespan=_lifespan)
 router = APIRouter()
 
 APP_PREFIX = "/paredicma"
+
+
+# --- Request validation: every parameter is checked BEFORE the endpoint runs (see pareSecurity.py) ---
+def validated(kind="html", **rules):
+    """
+    Decorator for endpoints: check and clean the named request parameters before the endpoint body runs.
+    A rule is a function that returns the cleaned value or raises sec.InputError. A rejected request gets a
+    short error block (kind "html") or a JSON error (kind "json") and the endpoint is never called.
+    """
+    def decorate(fn):
+        def reject(error):
+            if kind == "json":
+                return JSONResponse({"error": sec.public_message(error)}, status_code=400)
+            return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.esc(sec.public_message(error))}</p></div>')
+
+        def clean(kwargs):
+            for name, rule in rules.items():
+                if name in kwargs:
+                    kwargs[name] = rule(kwargs[name])
+            return kwargs
+
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def inner(*args, **kwargs):
+                try:
+                    kwargs = clean(kwargs)
+                except sec.InputError as error:
+                    return reject(error)
+                return await fn(*args, **kwargs)
+        else:
+            @functools.wraps(fn)
+            def inner(*args, **kwargs):
+                try:
+                    kwargs = clean(kwargs)
+                except sec.InputError as error:
+                    return reject(error)
+                return fn(*args, **kwargs)
+        return inner
+    return decorate
+
+
+def _optional(rule):
+    """A rule that also accepts a missing or empty value."""
+    return lambda v: v if v is None or str(v).strip() == '' else rule(v)
+
+
+def _int_between(lo, hi, what):
+    return lambda v: sec.valid_int(v, lo, hi, what)
+
+
+def _digits_between(lo, hi, what):
+    """Like _int_between, but returns a string (some backend functions expect one)."""
+    return lambda v: str(sec.valid_int(v, lo, hi, what))
+
+
+def _text_up_to(max_len, what):
+    return lambda v: sec.free_text(v, what, max_len)
+
+
+def _node_or_all(v):
+    return 'all' if isinstance(v, str) and v.strip() == 'all' else sec.valid_node(v)
+
+
+def _nodes_list(v):
+    """'all' or one or more nodes separated by commas."""
+    if isinstance(v, str) and v.strip() == 'all':
+        return 'all'
+    if not isinstance(v, str) or not v.strip():
+        raise sec.InputError('Invalid node.')
+    return ','.join(sec.valid_node(part) for part in v.split(','))
+
+
+def _command_rule(v):
+    sec.redis_args(v)                       # must be a well-formed command; the original text is kept for display
+    return sec.free_text(v, 'command', 1000)
 
 # --- "Build with modules" option shared by the Maker and Maintenance pages (Redis 8+) ---
 # One checkbox + dependency report per place that starts a build. The JS is injected into each
@@ -302,7 +380,7 @@ async def refresh_config():
         <head><title>Configuration Refresh Failed</title></head>
         <body>
             <h2>Node Configuration Refresh Failed</h2>
-            <p style='color: red;'>Error: {str(e)}</p>
+            <p style='color: red;'>Error: {sec.safe_error(e)}</p>
         </body>
         </html>
         """
@@ -746,6 +824,7 @@ def list_nodes():
 
 # Define the node-info endpoint
 @app.get("/monitor/node-info/")
+@validated(redisNode=sec.valid_node, command=lambda v: sec.valid_choice(v, sec.INFO_SECTIONS, "command", lower=True))
 def get_node_info(redisNode, command):
     # Ensure we have the latest node list before processing the request
     try:
@@ -762,7 +841,7 @@ def get_node_info(redisNode, command):
         if redisNode not in nodeList:
             return Response(
                 content=f"{css_style}<html><body><h2>Node Not Found</h2>" +
-                f"<p style='color: red;'>The node {redisNode} was not found in the current node list.</p>" +
+                f"<p style='color: red;'>The node {sec.esc(redisNode)} was not found in the current node list.</p>" +
                 f"<p>This could happen if you're trying to access a newly added node. Please try refreshing the page or use the Refresh Configuration button.</p>" +
                 "</body></html>",
                 media_type="text/html"
@@ -774,13 +853,14 @@ def get_node_info(redisNode, command):
     node_info_val = nodeInfo_wv(redisNode, command)
 
     # Construct the response message in HTML format
-    response_message = f"{css_style}<html><body><h2>Node Info</h2><p>RedisNode: {redisNode}<br>Command: {command}<br>{node_info_val}</p></body></html>"
+    response_message = f"{css_style}<html><body><h2>Node Info</h2><p>RedisNode: {sec.esc(redisNode)}<br>Command: {sec.esc(command)}<br>{node_info_val}</p></body></html>"
 
     return Response(content=response_message, media_type="text/html")
 
 
 
 @app.get("/monitor/server-info/")
+@validated(server_ip=sec.valid_host)
 async def get_server_info(server_ip: str):
         # Call the serverInfo function to retrieve server information
         server_info = serverInfo_wv(server_ip)
@@ -3513,6 +3593,7 @@ async def get_nodes_by_action(action: str):
 
 
 @app.get("/manager/node-action/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node, action=lambda v: sec.valid_choice(v, sec.NODE_ACTIONS, "action", lower=True))
 async def manager_node_action(redisNode: str, action: str, confirmed: bool = False):
     """
     Endpoint to perform start, stop, or restart actions on a Redis node.
@@ -3523,7 +3604,7 @@ async def manager_node_action(redisNode: str, action: str, confirmed: bool = Fal
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/get-masters/")
 async def get_masters():
@@ -3544,6 +3625,7 @@ async def get_masters():
 
 
 @app.get("/manager/switch-master-slave/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node)
 async def manager_switch_master_slave(redisNode: str):
     """
     Endpoint to switch roles between a master node and one of its slaves.
@@ -3554,9 +3636,10 @@ async def manager_switch_master_slave(redisNode: str):
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/change-config/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node, parameter=sec.valid_config_name, value=_text_up_to(1000, "value"))
 async def manager_change_config(redisNode: str, parameter: str, value: str, persist: bool = False):
     """
     Endpoint to change a Redis configuration parameter for a specific node.
@@ -3567,9 +3650,10 @@ async def manager_change_config(redisNode: str, parameter: str, value: str, pers
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/save-config/", response_class=HTMLResponse)
+@validated(redisNode=_node_or_all)
 async def manager_save_config(redisNode: str):
     """
     Endpoint to save the Redis configuration to redis.conf for a specific node or all nodes.
@@ -3580,9 +3664,10 @@ async def manager_save_config(redisNode: str):
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/rolling-restart/", response_class=HTMLResponse)
+@validated(wait_minutes=_int_between(0, 1440, "wait time"))
 async def manager_rolling_restart(wait_minutes: int = 0, restart_masters: bool = False):
     """
     Endpoint to perform a rolling restart of Redis nodes.
@@ -3593,9 +3678,10 @@ async def manager_rolling_restart(wait_minutes: int = 0, restart_masters: bool =
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/show-log/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node, line_count=_int_between(1, 1000, "line count"))
 async def manager_show_log(redisNode: str, line_count: int = 50):
     """
     Endpoint to display the Redis log file for a specific node.
@@ -3608,16 +3694,17 @@ async def manager_show_log(redisNode: str, line_count: int = 50):
         result_html = f"""
         <div class="response-container">
             <h3>Redis Log File</h3>
-            <p>Node: {redisNode}</p>
-            <p>Lines: {line_count}</p>
+            <p>Node: {sec.esc(redisNode)}</p>
+            <p>Lines: {sec.esc(line_count)}</p>
             <pre style="background: #222; color: #e0e0e0; font-family: 'Fira Mono', 'Consolas', 'Menlo', monospace; font-size: 11px; line-height: 1.5; padding: 16px; border-radius: 6px; overflow-x: auto; max-height: 500px; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">{log_content}</pre>
         </div>
         """
         return HTMLResponse(content=result_html)
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error fetching log: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error fetching log: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/execute-command/", response_class=HTMLResponse)
+@validated(command=_command_rule, wait_seconds=_int_between(0, 3600, "wait time"))
 async def manager_execute_command(command: str, only_masters: bool = False, wait_seconds: int = 0, cluster_mode: bool = False):
     """
     Endpoint to execute a Redis command on all nodes or only master nodes.
@@ -3630,7 +3717,7 @@ async def manager_execute_command(command: str, only_masters: bool = False, wait
         result_html = f"""
         <div class="response-container">
             <h3>Command Execution Results</h3>
-            <p>Command: <code>{command}</code></p>
+            <p>Command: <code>{sec.esc(command)}</code></p>
             <p>Only Masters: {"Yes" if only_masters else "No"}</p>
             <p>Cluster Mode: {"Yes" if cluster_mode else "No"}</p>
             <p>Wait Seconds: {wait_seconds}</p>
@@ -3639,7 +3726,7 @@ async def manager_execute_command(command: str, only_masters: bool = False, wait
         """
         return HTMLResponse(content=result_html)
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error executing command: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error executing command: {sec.safe_error(e)}</p></div>')
 
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
@@ -5185,6 +5272,7 @@ document.addEventListener('DOMContentLoaded', function() {{
     return HTMLResponse(content=html_content)
 
 @app.get("/maintain/add-node/", response_class=HTMLResponse)
+@validated(serverIP=sec.valid_host, serverPORT=sec.valid_port, maxMemSize=sec.valid_memory, cpuCoreIDs=sec.valid_cpu_list, nodeType=lambda v: sec.valid_choice(v, ("master", "slave-specific"), "node type"), masterID=_optional(sec.valid_node_id))
 async def add_node(
     serverIP: str,
     serverPORT: str,
@@ -5203,7 +5291,7 @@ async def add_node(
         <html><head><title>Error</title></head>
         <body>
             <h2>Invalid IP Address</h2>
-            <p style='color: red;'>The IP address {serverIP} is not valid.</p>
+            <p style='color: red;'>The IP address {sec.esc(serverIP)} is not valid.</p>
         </body></html>
         """)
 
@@ -5284,9 +5372,10 @@ async def view_master_nodes_dropdown():
         options = "".join([f"<option value='{node[0]}'>{node[1]}</option>" for node in master_nodes])
         return options
     except Exception as e:
-        return f"<option value=''>Error: {str(e)}</option>"
+        return f"<option value=''>Error: {sec.safe_error(e)}</option>"
 
 @app.get("/maintain/delete-node/", response_class=HTMLResponse)
+@validated(nodeId=_digits_between(1, 9999, "node number"))
 async def delete_node(nodeId: str, confirmed: bool = False):
     """
     Endpoint to delete a Redis node from the cluster.
@@ -5299,14 +5388,14 @@ async def delete_node(nodeId: str, confirmed: bool = False):
                 if node_id_int < 1 or node_id_int > len(pareNodes):
                     return HTMLResponse(content=f"""
                     <div class="error-message">
-                        <p style='color: red;'>Node ID {nodeId} doesn't exist. Valid range is 1-{len(pareNodes)}</p>
+                        <p style='color: red;'>Node ID {sec.esc(nodeId)} doesn't exist. Valid range is 1-{len(pareNodes)}</p>
                     </div>
                     """)
 
                 if not pareNodes[node_id_int - 1][4]:
                     return HTMLResponse(content=f"""
                     <div class="error-message">
-                        <p style='color: red;'>Node {nodeId} is already marked as inactive</p>
+                        <p style='color: red;'>Node {sec.esc(nodeId)} is already marked as inactive</p>
                     </div>
                     """)
 
@@ -5318,10 +5407,10 @@ async def delete_node(nodeId: str, confirmed: bool = False):
                 return HTMLResponse(content=f"""
                 <div class="confirmation-needed">
                     <p>Are you sure you want to delete this node from the cluster?</p>
-                    <p><strong>Node:</strong> {nodeId} - {serverIP}:{serverPORT}</p>
+                    <p><strong>Node:</strong> {sec.esc(nodeId)} - {serverIP}:{serverPORT}</p>
                     <p style='color: red;'>This operation cannot be undone!</p>
                     <div class="confirmation-buttons">
-                        <button onclick="confirmDeleteNode('{nodeId}')" class="confirm-btn">Yes, Delete Node</button>
+                        <button onclick="confirmDeleteNode('{sec.esc(nodeId)}')" class="confirm-btn">Yes, Delete Node</button>
                         <button onclick="cancelDeleteNode()" class="cancel-btn">Cancel</button>
                     </div>
                 </div>
@@ -5329,7 +5418,7 @@ async def delete_node(nodeId: str, confirmed: bool = False):
             except Exception as e:
                 return HTMLResponse(content=f"""
                 <div class="error-message">
-                    <p style='color: red;'>An error occurred while processing node {nodeId}: {str(e)}</p>
+                    <p style='color: red;'>An error occurred while processing node {sec.esc(nodeId)}: {sec.safe_error(e)}</p>
                 </div>
                 """)
 
@@ -5349,8 +5438,7 @@ async def delete_node(nodeId: str, confirmed: bool = False):
         return HTMLResponse(content=f"""
         <div class="error-message">
             <h3>Unexpected Error</h3>
-            <p style='color: red;'>An unexpected error occurred: {str(e)}</p>
-            <pre style='background-color: #f8f8f8; padding: 10px; overflow-x: auto; font-size: 12px;'>{trace}</pre>
+            <p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>
         </div>
         """)
 
@@ -5385,8 +5473,8 @@ async def maintain_slot_info():
                         <div class="error-message">
                             <h4>Error Getting Slot Information</h4>
                             <p>Error retrieving slot information from node {nodeIP}:{portNumber}</p>
-                            <p>Error details: {str(e)}</p>
-                            <pre style="font-size: 12px;">{traceback.format_exc()}</pre>
+                            <p>Error details: {sec.safe_error(e)}</p>
+                            <pre style="font-size: 12px;">(details are in the server log)</pre>
                         </div>
                         """)
 
@@ -5403,12 +5491,13 @@ async def maintain_slot_info():
         return HTMLResponse(content=f"""
         <div class="error-message">
             <h4>Unexpected Error</h4>
-            <p>An error occurred while trying to retrieve slot information: {str(e)}</p>
-            <pre style="font-size: 12px;">{traceback.format_exc()}</pre>
+            <p>An error occurred while trying to retrieve slot information: {sec.safe_error(e)}</p>
+            <pre style="font-size: 12px;">(details are in the server log)</pre>
         </div>
         """)
 
 @app.get("/maintain/move-slots/", response_class=HTMLResponse)
+@validated(fromNodeID=sec.valid_node_id, toNodeID=sec.valid_node_id, numberOfSlots=_digits_between(1, 16384, "number of slots"))
 async def move_slots(fromNodeID: str, toNodeID: str, numberOfSlots: str):
     """
     Endpoint to move slots between Redis nodes.
@@ -5448,8 +5537,7 @@ async def move_slots(fromNodeID: str, toNodeID: str, numberOfSlots: str):
         return HTMLResponse(content=f"""
         <div class="error-message">
             <h3>Error Moving Slots</h3>
-            <p>An unexpected error occurred: {str(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
+            <p>An unexpected error occurred: {sec.safe_error(e)}</p>
         </div>
         """)
 
@@ -5538,10 +5626,11 @@ async def get_slaves_and_masters():
         
     except Exception as e:
         import traceback
-        return JSONResponse(content={"error": f"Error: {str(e)}"})
+        return JSONResponse(content={"error": f"Error: {sec.safe_error(e)}"})
 
 
 @app.get("/maintain/reassign-slave/", response_class=HTMLResponse)
+@validated(kind="json", slaveNodeId=sec.valid_node_id, newMasterId=sec.valid_node_id)
 async def reassign_slave(slaveNodeId: str, newMasterId: str):
     """
     Reassigns a slave node to a new master using CLUSTER REPLICATE command.
@@ -5584,8 +5673,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
             """)
         
         # Execute CLUSTER REPLICATE command on the slave node
-        replicate_cmd = f"{redisConnectCmd(slave_ip, slave_port, f'CLUSTER REPLICATE {newMasterId}')}"
-        status, output = subprocess.getstatusoutput(replicate_cmd)
+        status, output = runArgs(redisCliArgs(slave_ip, slave_port, ['CLUSTER', 'REPLICATE', newMasterId]))
         
         if status != 0 or "OK" not in output.upper():
             return HTMLResponse(content=f"""
@@ -5633,8 +5721,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
         return HTMLResponse(content=f"""
         <div class="error-box">
             <h4>Error Reassigning Slave</h4>
-            <p>An unexpected error occurred: {str(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
+            <p>An unexpected error occurred: {sec.safe_error(e)}</p>
         </div>
         """)
 
@@ -5642,6 +5729,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
 ### upgrade progress
 ## first step, download redis release package
 @app.get("/maintain/download-redis/", response_class=HTMLResponse)
+@validated(redis_filename=sec.valid_download_name)
 async def maintain_download_redis(redis_filename: str = Query(..., title="Redis Filename", description="The exact filename of the Redis release to download (e.g., redis-7.2.4.tar.gz)")):
     """
     Endpoint to download a specific Redis version package.
@@ -5659,7 +5747,7 @@ async def maintain_download_redis(redis_filename: str = Query(..., title="Redis 
         error_html = f"""
         <div class="error-message">
             <p>An unexpected error occurred while trying to initiate the download:</p>
-            <pre>{str(e)}\n{trace}</pre>
+            <pre>{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
@@ -5690,8 +5778,7 @@ async def maintain_upload_redis(upload_file: UploadFile = File(...)):
         <div class="error-message">
             <h4>Upload Error</h4>
             <p>An error occurred while processing your upload:</p>
-            <p>{str(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
+            <p>{sec.safe_error(e)}</p>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
@@ -5703,10 +5790,11 @@ def maintain_compiled_redis_versions():
     try:
         return JSONResponse({'versions': list_compiled_redis_versions_wv()})
     except Exception as e:
-        return JSONResponse({'versions': [], 'error': str(e)})
+        return JSONResponse({'versions': [], 'error': sec.safe_error(e)})
 
 
 @app.get("/maintain/modules-check/")
+@validated(kind="json", redis_version=_optional(sec.valid_version), scope=lambda v: sec.valid_choice(v, ("all", "local"), "scope"))
 def maintain_modules_check(redis_version: Optional[str] = None, scope: str = "all", modules: bool = True):
     """
     Check (without installing anything) what each server needs for a Compile & Distribute run:
@@ -5721,11 +5809,12 @@ def maintain_modules_check(redis_version: Optional[str] = None, scope: str = "al
         return JSONResponse(check_redis_modules_wv(redis_version, with_modules=modules, include_remote=(scope != "local")))
     except Exception as e:
         return JSONResponse({'supported': True, 'ok': False,
-                             'servers': [{'server': 'check failed', 'ok': False, 'message': str(e),
+                             'servers': [{'server': 'check failed', 'ok': False, 'message': sec.safe_error(e),
                                           'missing': [], 'warnings': []}]})
 
 
 @app.get("/maintain/extract-compile-redis/", response_class=HTMLResponse)
+@validated(redis_tarfile=sec.valid_tarball)
 async def maintain_extract_compile_redis(
     redis_tarfile: str = Query(..., title="Redis Tarfile", description="The filename of the Redis tarball to extract and compile (e.g., redis-7.2.4.tar.gz)"),
     with_modules: bool = Query(False, title="With Modules", description="Redis 8+: build with the bundled modules (default: core only)")
@@ -5747,12 +5836,13 @@ async def maintain_extract_compile_redis(
         <div class="error-message">
             <h4>Processing Error</h4>
             <p>An unexpected error occurred while trying to extract and compile Redis:</p>
-            <pre style="font-size: 12px;">{str(e)}\n{trace}</pre>
+            <pre style="font-size: 12px;">{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
 
 @app.get("/maintain/copy-redis-binaries/", response_class=HTMLResponse)
+@validated(redis_version=sec.valid_version, mode=lambda v: sec.valid_choice(v, ("copy", "auto"), "mode"))
 async def maintain_copy_redis_binaries(
     redis_version: str = Query(..., title="Redis Version", description="The version of Redis to copy (e.g., 7.2.4)"),
     mode: str = Query("copy", title="Mode", description="copy: copy the compiled binary to every server (Deploy a compiled version). auto: copy to servers with the same OS and CPU, compile on the others (Compile & Distribute)."),
@@ -5774,12 +5864,13 @@ async def maintain_copy_redis_binaries(
         <div class="error-message">
             <h4>Processing Error</h4>
             <p>An unexpected error occurred while trying to copy Redis binary:</p>
-            <pre style="font-size: 12px;">{str(e)}\n{trace}</pre>
+            <pre style="font-size: 12px;">{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
 
 @app.get("/maintain/restart-slaves/", response_class=HTMLResponse)
+@validated(wait_seconds=_int_between(0, 3600, "wait time"), redis_version=_optional(sec.valid_version))
 async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optional[str] = None, confirmed: bool = False):
     """
     Endpoint to restart all slave nodes with a specified delay between restarts.
@@ -5792,11 +5883,11 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
             <div class="confirmation-needed">
                 <h4>Confirm Restart of All Slave Nodes</h4>
                 <p>You are about to restart <strong>all slave nodes</strong> in your Redis cluster.</p>
-                <p>Wait time between restarts: <strong>{wait_seconds} seconds</strong></p>
-                {f"<p>Update to Redis version: <strong>{redis_version}</strong></p>" if redis_version else ""}
+                <p>Wait time between restarts: <strong>{sec.esc(wait_seconds)} seconds</strong></p>
+                {f"<p>Update to Redis version: <strong>{sec.esc(redis_version)}</strong></p>" if redis_version else ""}
                 <p>This operation may cause temporary unavailability for replicated data.</p>
                 <div class="button-container">
-                    <button class="confirm-btn" onclick="confirmRestartSlaves({wait_seconds}, '{redis_version or ''}')">Confirm Restart</button>
+                    <button class="confirm-btn" onclick="confirmRestartSlaves({sec.esc(wait_seconds)}, '{sec.esc(redis_version or '')}')">Confirm Restart</button>
                     <button class="cancel-btn" onclick="cancelRestartSlaves()">Cancel</button>
                 </div>
             </div>
@@ -5836,21 +5927,23 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
         <div class="error-message">
             <h4>Error Restarting Slave Nodes</h4>
             <p>An unexpected error occurred:</p>
-            <pre style="font-size: 12px;">{str(e)}\n{trace}</pre>
+            <pre style="font-size: 12px;">{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html)
 
 
 @app.get("/maintain/verify-redis-binary/")
+@validated(kind="json", redis_version=sec.valid_version)
 async def verify_redis_binary(redis_version: str):
     """Check if the Redis binary exists for the specified version."""
-    binary_path = f"{redisBinaryBase}redis-{redis_version}/src/redis-server"
+    binary_path = f"{redisBinaryBase}redis-{sec.esc(redis_version)}/src/redis-server"
     exists = os.path.isfile(binary_path)
     return {"exists": exists, "path": binary_path}
 
 
 @app.get("/maintain/update-redis-config/", response_class=HTMLResponse)
+@validated(redis_version=sec.valid_version)
 async def update_redis_config(redis_version: str):
     """
     Endpoint to update Redis version in configuration files.
@@ -5859,7 +5952,7 @@ async def update_redis_config(redis_version: str):
         result = update_redis_config_wv(redis_version)
         return HTMLResponse(content=result)
     except Exception as e:
-        return HTMLResponse(content=f'<div class="error-message"><h4>Error</h4><p>{str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="error-message"><h4>Error</h4><p>{sec.safe_error(e)}</p></div>')
 
 
 @app.get("/maintain/get-redis-version/", response_class=HTMLResponse)
@@ -5871,7 +5964,7 @@ async def get_redis_version():
         from pareConfig import redisVersion
         return HTMLResponse(content=redisVersion)
     except Exception as e:
-        return HTMLResponse(content=f"Error: {str(e)}")
+        return HTMLResponse(content=f"Error: {sec.safe_error(e)}")
 
 
 @app.get("/maintain/redis-version-control/", response_class=HTMLResponse)
@@ -5891,8 +5984,7 @@ async def redis_version_control():
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to retrieve Redis version information: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to retrieve Redis version information: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6755,8 +6847,7 @@ async def maker_check_status():
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to check cluster status: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to check cluster status: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6778,14 +6869,14 @@ async def maker_validate_nodes():
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to validate nodes: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to validate nodes: {sec.safe_error(e)}</p>
             </div>
             """
         )
 
 
 @app.get("/maker/preview/", response_class=HTMLResponse)
+@validated(replication_number=_int_between(0, 10, "replication factor"))
 async def maker_preview(replication_number: int = 1):
     """
     Preview cluster configuration before creation.
@@ -6801,14 +6892,14 @@ async def maker_preview(replication_number: int = 1):
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to generate preview: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to generate preview: {sec.safe_error(e)}</p>
             </div>
             """
         )
 
 
 @app.get("/maker/create-cluster/", response_class=HTMLResponse)
+@validated(redis_version=_optional(sec.valid_version), replication_number=_int_between(0, 10, "replication factor"))
 async def maker_create_cluster(
     redis_version: Optional[str] = None,
     replication_number: int = 1,
@@ -6830,8 +6921,7 @@ async def maker_create_cluster(
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to create cluster: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to create cluster: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6954,11 +7044,12 @@ async def ai_cluster_health(thinking: bool = False):
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
         return HTMLResponse(
-            content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>'
+            content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>'
         )
 
 
 @app.get("/ai/log-analysis", response_class=HTMLResponse)
+@validated(redisNode=_nodes_list, line_count=_int_between(1, 1000, "line count"))
 async def ai_log_analysis(redisNode: str, line_count: int = 200, thinking: bool = False):
     """
     AI-powered Redis log analysis for post-failover health check.
@@ -6971,7 +7062,7 @@ async def ai_log_analysis(redisNode: str, line_count: int = 200, thinking: bool 
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
         return HTMLResponse(
-            content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>'
+            content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>'
         )
 
 

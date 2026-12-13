@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import traceback
 
+import pareSecurity as sec
 from pareNodeList import *
 from pareConfig import *
 from pareFunc import *
@@ -91,13 +92,14 @@ def is_local_server(serverIP):
 
 
 def nodeInfo_wv(redisNode, cmd):
-    nodeIP, nodePort = redisNode.split(':')
+    nodeIP, nodePort = sec.split_node(redisNode)
+    cmd = sec.valid_choice(cmd, sec.INFO_SECTIONS, 'info section', lower=True)
     retVal = 'Unknown'
 
     if pingServer(nodeIP):
-        listStatus, listResponse = subprocess.getstatusoutput(redisConnectCmd(nodeIP, nodePort, 'info ' + cmd))
+        listStatus, listResponse = runArgs(redisCliArgs(nodeIP, nodePort, ['info', cmd]))
         if listStatus == 0:
-            response_lines = listResponse.split('\n')
+            response_lines = [sec.esc(line) for line in listResponse.split('\n')]
             html_response = "<br>".join(response_lines)  # Convert each line to HTML format
             retVal = html_response
         else:
@@ -240,9 +242,9 @@ def serverInfo_wv(serverIP):
             {getredisnodeInfo_wv(serverIP)}
             """
         else:
-            html_content = f"<p> {serverIP} SSH connection not working!</p>"
+            html_content = f"<p> {sec.esc(serverIP)} SSH connection not working!</p>"
     else:
-        html_content = f"<p> Server: {serverIP} Unreachable !!!!</p>"
+        html_content = f"<p> Server: {sec.esc(serverIP)} Unreachable !!!!</p>"
 
     return html_content
 
@@ -255,8 +257,7 @@ def getcmdOutput_wv(serverIP, command):
     if is_local_server(serverIP):
         status, output = subprocess.getstatusoutput(command)
     else:
-        ssh_command = f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} -C "{command}"'
-        status, output = subprocess.getstatusoutput(ssh_command)
+        status, output = runArgs(sshArgs(serverIP, command))
     return output if status == 0 else f"Error executing command: {command}"
 
 
@@ -272,13 +273,13 @@ def getredisnodeInfo_wv(serverIP):
                     returnVal = slaveORMasterNode(serverIP, portNumber)
                     nodenumber = nodenumbers.pop(0)
                     if returnVal == 'M':
-                        redisnodeInfo += f"<p class='server-info-line server-info-master'> Server IP: {serverIP} | Node Number: {nodenumber} | Port: {portNumber} | Status: UP</p>"
+                        redisnodeInfo += f"<p class='server-info-line server-info-master'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumber} | Port: {sec.esc(portNumber)} | Status: UP</p>"
                     elif returnVal == 'S':
-                        redisnodeInfo += f"<p class='server-info-line server-info-slave'> Server IP: {serverIP} | Node Number: {nodenumber} | Port: {portNumber} | Status: UP</p>"
+                        redisnodeInfo += f"<p class='server-info-line server-info-slave'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumber} | Port: {sec.esc(portNumber)} | Status: UP</p>"
                     else:
-                        redisnodeInfo += f"<p class='server-info-line server-info-down'> Server IP: {serverIP} | Node Number: {nodenumber} | Port: {portNumber} | Status: DOWN</p>"
+                        redisnodeInfo += f"<p class='server-info-line server-info-down'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumber} | Port: {sec.esc(portNumber)} | Status: DOWN</p>"
                 else:
-                    redisnodeInfo += f"<p class='server-info-line server-info-unknown'> Server IP: {serverIP} | Node Number: {nodenumbers.pop(0)} | Port: {portNumber} | Status: Unknown</p>"
+                    redisnodeInfo += f"<p class='server-info-line server-info-unknown'> Server IP: {sec.esc(serverIP)} | Node Number: {nodenumbers.pop(0)} | Port: {sec.esc(portNumber)} | Status: Unknown</p>"
     return redisnodeInfo
 
 
@@ -295,11 +296,7 @@ def slotInfo_wv(nodeIP, portNumber):
                 shell=True).decode()
 
             # Get cluster check information for slots, keys and replicas
-            clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
-            if redisPwdAuthentication == 'on':
-                clusterString += f" -a {redisPwd}"
-
-            check_output = subprocess.check_output(clusterString, shell=True).decode()
+            check_output = subprocess.check_output(redisClusterArgs('check', f'{nodeIP}:{portNumber}')).decode()
 
             # Extract the summary information from the check output
             node_stats = {}  # Dictionary to store node stats keyed by node ID
@@ -480,7 +477,7 @@ def slotInfo_wv(nodeIP, portNumber):
             html_content += '</div>'
             
         except subprocess.CalledProcessError as e:
-            html_content += f"<p style='color: red;'>Error retrieving cluster status: {str(e)}</p>"
+            html_content += f"<p style='color: red;'>Error retrieving cluster status: {sec.safe_error(e)}</p>"
         
         return html_content
         
@@ -490,7 +487,7 @@ def slotInfo_wv(nodeIP, portNumber):
         return f"""
         <div class="error-message">
             <h3>Error Retrieving Cluster Information</h3>
-            <p>An error occurred: {str(e)}</p>
+            <p>An error occurred: {sec.safe_error(e)}</p>
             <pre>{trace}</pre>
         </div>
         """
@@ -506,9 +503,9 @@ def clusterStateInfo_wv(nodeIP, portNumber):
 
         except subprocess.CalledProcessError as e:
             # Handle errors gracefully
-            cluster_info = f"<p>Error retrieving cluster information for Node IP: {nodeIP}, Port: {portNumber}</p>"
+            cluster_info = f"<p>Error retrieving cluster information for Node IP: {sec.esc(nodeIP)}, Port: {sec.esc(portNumber)}</p>"
     else:
-        cluster_info = f"<p>Server Unreachable!: {nodeIP}</p>"
+        cluster_info = f"<p>Server Unreachable!: {sec.esc(nodeIP)}</p>"
 
     return cluster_info
 
@@ -555,7 +552,7 @@ def reload_pare_nodes():
 
         return True, f"Node configuration reloaded successfully. {len([node for node in pareNodes if node[4]])} active nodes."
     except Exception as e:
-        return False, f"Error reloading node configuration: {str(e)}"
+        return False, f"Error reloading node configuration: {sec.safe_error(e)}"
 
 
 def node_action_wv(redisNode, action, confirmed=False):
@@ -588,7 +585,7 @@ def node_action_wv(redisNode, action, confirmed=False):
         if action_lower == 'restart':
             set_version_control_restart_state(True, redisNode)
 
-        nodeIP, portNumber = redisNode.split(':')
+        nodeIP, portNumber = sec.split_node(redisNode)
         node_details = None
         node_index = -1
 
@@ -600,7 +597,7 @@ def node_action_wv(redisNode, action, confirmed=False):
                 break
 
         if not node_details:
-            return f"<p style='color: red;'>Error: Node {redisNode} not found or is inactive in configuration.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} not found or is inactive in configuration.</p>"
 
         dedicateCpuCores = node_details[2][0]
         node_num_str = str(node_index)
@@ -724,7 +721,7 @@ def node_action_wv(redisNode, action, confirmed=False):
                 result_message += f" Final status: {status_span}."
 
             # Format captured logs - only show if there are actual logs
-            log_output = "<br>".join(log_messages).replace('\n', '<br>')  # Ensure newlines are breaks
+            log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")  # Ensure newlines are breaks
             
             # Only include logs section if there's actual content
             logs_section = ""
@@ -743,11 +740,11 @@ def node_action_wv(redisNode, action, confirmed=False):
             # Restore original logWrite in case of error
             logWrite = original_logWrite
             # Format captured logs even in case of error
-            log_output_error = "<br>".join(log_messages).replace('\n', '<br>')
-            return f"<p style='color: red;'>Error {action_gerund} node {redisNode}: {e}</p><pre>{log_output_error}</pre>"
+            log_output_error = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
+            return f"<p style='color: red;'>Error {action_gerund} node {sec.esc(redisNode)}: {sec.safe_error(e)}</p><pre>{log_output_error}</pre>"
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {e}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
     finally:
         if 'action_lower' in locals() and action_lower == 'restart':
@@ -764,7 +761,7 @@ def switch_master_slave_wv(redisNode):
     global logWrite
 
     try:
-        nodeIP, portNumber = redisNode.split(':')
+        nodeIP, portNumber = sec.split_node(redisNode)
         node_details = None
         node_index = -1
 
@@ -776,12 +773,12 @@ def switch_master_slave_wv(redisNode):
                 break
 
         if not node_details:
-            return f"<p style='color: red;'>Error: Node {redisNode} not found or is inactive in configuration.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} not found or is inactive in configuration.</p>"
 
         # Check if the node is a master
         is_master = slaveORMasterNode(nodeIP, portNumber) == 'M'
         if not is_master:
-            return f"<p style='color: red;'>Error: Node {redisNode} is not a master node. Only master nodes can be switched with slaves.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} is not a master node. Only master nodes can be switched with slaves.</p>"
 
         # Check if the master has slaves
         has_slave = False
@@ -794,10 +791,10 @@ def switch_master_slave_wv(redisNode):
             has_slave = True
             slave_info = processResponse
         else:
-            return f"<p style='color: red;'>Error: Master node {redisNode} has no slaves available for failover. Cannot perform master/slave switch.</p>"
+            return f"<p style='color: red;'>Error: Master node {sec.esc(redisNode)} has no slaves available for failover. Cannot perform master/slave switch.</p>"
 
         if not has_slave:
-            return f"<p style='color: red;'>Error: Master node {redisNode} has no slaves. Cannot perform master/slave switch.</p>"
+            return f"<p style='color: red;'>Error: Master node {sec.esc(redisNode)} has no slaves. Cannot perform master/slave switch.</p>"
 
         # Extract slave information for display
         cutCursor1 = slave_info.find('ip=')
@@ -844,7 +841,7 @@ def switch_master_slave_wv(redisNode):
 
             if switch_successful:
                 # Format captured logs
-                log_output = "<br>".join(log_messages).replace('\n', '<br>')
+                log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
 
                 return f"""
                 <div style="margin-bottom: 20px;">
@@ -858,7 +855,7 @@ def switch_master_slave_wv(redisNode):
                 </div>
                 """
             else:
-                log_output = "<br>".join(log_messages).replace('\n', '<br>')
+                log_output = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
                 return f"""
                 <p style='color: red; font-weight: bold;'>Failed to switch master/slave roles.</p>
                 <p>Current roles: {nodeIP}:{portNumber} is {new_slave_role}, {slaveIP}:{slavePort} is {new_master_role}</p>
@@ -870,11 +867,11 @@ def switch_master_slave_wv(redisNode):
             # Restore original logWrite in case of error
             logWrite = original_logWrite
             # Format captured logs even in case of error
-            log_output_error = "<br>".join(log_messages).replace('\n', '<br>')
-            return f"<p style='color: red;'>Error during master/slave switch: {e}</p><pre>{log_output_error}</pre>"
+            log_output_error = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
+            return f"<p style='color: red;'>Error during master/slave switch: {sec.safe_error(e)}</p><pre>{log_output_error}</pre>"
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 
 def change_config_wv(redisNode, parameter, value, persist=False):
@@ -891,7 +888,7 @@ def change_config_wv(redisNode, parameter, value, persist=False):
         HTML-formatted result of the operation
     """
     try:
-        nodeIP, portNumber = redisNode.split(':')
+        nodeIP, portNumber = sec.split_node(redisNode)
         node_details = None
         node_index = -1
 
@@ -903,25 +900,26 @@ def change_config_wv(redisNode, parameter, value, persist=False):
                 break
 
         if not node_details:
-            return f"<p style='color: red;'>Error: Node {redisNode} not found or is inactive in configuration.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} not found or is inactive in configuration.</p>"
 
         # Validation for parameter and value
         if not parameter or not value:
             return f"<p style='color: red;'>Error: Parameter and value must be specified.</p>"
+        parameter = sec.valid_config_name(parameter)
+        value = sec.free_text(value, 'configuration value')
 
         # Check if node is reachable
         if not pingredisNode(nodeIP, portNumber):
-            return f"<p style='color: red;'>Error: Cannot connect to node {redisNode}.</p>"
+            return f"<p style='color: red;'>Error: Cannot connect to node {sec.esc(redisNode)}.</p>"
 
         # Execute the CONFIG SET command
-        cmd_status, cmd_response = subprocess.getstatusoutput(
-            redisConnectCmd(nodeIP, portNumber, f' CONFIG SET {parameter} "{value}"'))
+        cmd_status, cmd_response = runArgs(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'SET', parameter, value]))
 
         if cmd_status != 0 or 'OK' not in cmd_response:
             return f"""
             <div>
-                <p style='color: red;'>Failed to set configuration parameter '{parameter}' to '{value}'</p>
-                <p>Response: {cmd_response}</p>
+                <p style='color: red;'>Failed to set configuration parameter '{sec.esc(parameter)}' to '{sec.esc(value)}'</p>
+                <p>Response: {sec.esc(cmd_response)}</p>
             </div>
             """
 
@@ -929,14 +927,12 @@ def change_config_wv(redisNode, parameter, value, persist=False):
         conf_saved = False
         if persist:
             # Send CONFIG REWRITE command to make the change persistent
-            rewrite_status, rewrite_response = subprocess.getstatusoutput(
-                redisConnectCmd(nodeIP, portNumber, ' CONFIG REWRITE'))
+            rewrite_status, rewrite_response = runArgs(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'REWRITE']))
 
             conf_saved = (rewrite_status == 0 and 'OK' in rewrite_response)
 
         # Get current value to confirm the change
-        get_status, get_response = subprocess.getstatusoutput(
-            redisConnectCmd(nodeIP, portNumber, f' CONFIG GET {parameter}'))
+        get_status, get_response = runArgs(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'GET', parameter]))
 
         if get_status == 0 and parameter in get_response:
             current_value = get_response.split('\n')[1] if '\n' in get_response else get_response.split(' ')[1]
@@ -945,9 +941,9 @@ def change_config_wv(redisNode, parameter, value, persist=False):
             <div>
                 <p style='color: green;'>Successfully changed configuration parameter</p>
                 <ul>
-                    <li><strong>Node:</strong> {redisNode}</li>
-                    <li><strong>Parameter:</strong> {parameter}</li>
-                    <li><strong>New Value:</strong> {current_value}</li>
+                    <li><strong>Node:</strong> {sec.esc(redisNode)}</li>
+                    <li><strong>Parameter:</strong> {sec.esc(parameter)}</li>
+                    <li><strong>New Value:</strong> {sec.esc(current_value)}</li>
                     <li><strong>Persisted to config file:</strong> {'Yes' if conf_saved else 'No'}</li>
                 </ul>
                 <p><strong>Note:</strong> Some configuration parameters require a restart to take effect.</p>
@@ -958,9 +954,9 @@ def change_config_wv(redisNode, parameter, value, persist=False):
             <div>
                 <p style='color: orange;'>Configuration changed but couldn't verify current value.</p>
                 <ul>
-                    <li><strong>Node:</strong> {redisNode}</li>
-                    <li><strong>Parameter:</strong> {parameter}</li>
-                    <li><strong>Set Value:</strong> {value}</li>
+                    <li><strong>Node:</strong> {sec.esc(redisNode)}</li>
+                    <li><strong>Parameter:</strong> {sec.esc(parameter)}</li>
+                    <li><strong>Set Value:</strong> {sec.esc(value)}</li>
                     <li><strong>Persisted to config file:</strong> {'Yes' if conf_saved else 'No'}</li>
                 </ul>
             </div>
@@ -969,7 +965,7 @@ def change_config_wv(redisNode, parameter, value, persist=False):
         return result
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 
 def get_config_wv(redisNode, parameter="*"):
@@ -984,21 +980,21 @@ def get_config_wv(redisNode, parameter="*"):
         HTML-formatted display of current configuration
     """
     try:
-        nodeIP, portNumber = redisNode.split(':')
+        nodeIP, portNumber = sec.split_node(redisNode)
+        parameter = sec.free_text(parameter or '*', 'configuration parameter', max_len=64)
 
         # Check if node is reachable
         if not pingredisNode(nodeIP, portNumber):
-            return f"<p style='color: red;'>Error: Cannot connect to node {redisNode}.</p>"
+            return f"<p style='color: red;'>Error: Cannot connect to node {sec.esc(redisNode)}.</p>"
 
-        # Execute the CONFIG GET command
-        cmd_status, cmd_response = subprocess.getstatusoutput(
-            redisConnectCmd(nodeIP, portNumber, f' CONFIG GET {parameter}'))
+        # Execute the CONFIG GET command (the pattern is quoted, so '*' reaches Redis instead of the shell)
+        cmd_status, cmd_response = runArgs(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'GET', parameter]))
 
         if cmd_status != 0:
             return f"""
             <div>
                 <p style='color: red;'>Failed to get configuration parameter(s)</p>
-                <p>Response: {cmd_response}</p>
+                <p>Response: {sec.esc(cmd_response)}</p>
             </div>
             """
 
@@ -1014,7 +1010,7 @@ def get_config_wv(redisNode, parameter="*"):
         # Format the configuration items as an HTML table
         result = f"""
         <div>
-            <h3>Configuration for {redisNode}</h3>
+            <h3>Configuration for {sec.esc(redisNode)}</h3>
             <table class="config-table" border="1">
                 <thead>
                     <tr>
@@ -1023,7 +1019,7 @@ def get_config_wv(redisNode, parameter="*"):
                     </tr>
                 </thead>
                 <tbody>
-                    {''.join([f"<tr><td>{item[0]}</td><td>{item[1]}</td></tr>" for item in config_items])}
+                    {''.join([f"<tr><td>{sec.esc(item[0])}</td><td>{sec.esc(item[1])}</td></tr>" for item in config_items])}
                 </tbody>
             </table>
         </div>
@@ -1032,7 +1028,7 @@ def get_config_wv(redisNode, parameter="*"):
         return result
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 
 def save_config_wv(redisNode):
@@ -1057,7 +1053,7 @@ def save_config_wv(redisNode):
                     results.append(save_single_node_config(nodeIP, portNumber))
         else:
             # For single node
-            nodeIP, portNumber = redisNode.split(':')
+            nodeIP, portNumber = sec.split_node(redisNode)
             results.append(save_single_node_config(nodeIP, portNumber))
 
         # Format results in HTML
@@ -1074,7 +1070,7 @@ def save_config_wv(redisNode):
         return result_html
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 def save_single_node_config(nodeIP, portNumber):
     """
@@ -1083,19 +1079,18 @@ def save_single_node_config(nodeIP, portNumber):
     try:
         # Check if node is reachable
         if not pingredisNode(nodeIP, portNumber):
-            return f"<p style='color: red;'>Error: Cannot connect to node {nodeIP}:{portNumber}.</p>"
+            return f"<p style='color: red;'>Error: Cannot connect to node {sec.esc(nodeIP)}:{sec.esc(portNumber)}.</p>"
 
         # Execute the CONFIG REWRITE command
-        cmd_status, cmd_response = subprocess.getstatusoutput(
-            redisConnectCmd(nodeIP, portNumber, ' CONFIG REWRITE'))
+        cmd_status, cmd_response = runArgs(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'REWRITE']))
 
         if cmd_status == 0 and 'OK' in cmd_response:
-            return f"<p style='color: green;'>Successfully saved configuration for {nodeIP}:{portNumber} to redis.conf</p>"
+            return f"<p style='color: green;'>Successfully saved configuration for {sec.esc(nodeIP)}:{sec.esc(portNumber)} to redis.conf</p>"
         else:
-            return f"<p style='color: red;'>Failed to save configuration for {nodeIP}:{portNumber}: {cmd_response}</p>"
+            return f"<p style='color: red;'>Failed to save configuration for {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.esc(cmd_response)}</p>"
 
     except Exception as e:
-        return f"<p style='color: red;'>Error saving configuration for {nodeIP}:{portNumber}: {str(e)}</p>"
+        return f"<p style='color: red;'>Error saving configuration for {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.safe_error(e)}</p>"
 
 
 def rolling_restart_wv(wait_minutes=0, restart_masters=True):
@@ -1127,7 +1122,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                     # Is this a slave node?
                     if slaveORMasterNode(nodeIP, portNumber) == 'S':
                         # Perform restart
-                        results.append(f"<p>Restarting slave node {nodeIP}:{portNumber} (Node #{node_index})...</p>")
+                        results.append(f"<p>Restarting slave node {sec.esc(nodeIP)}:{sec.esc(portNumber)} (Node #{node_index})...</p>")
 
                         try:
                             # Store original logWrite function
@@ -1153,14 +1148,14 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                             restarted_nodes.append(f"Node#{node_index} ({nodeIP}:{portNumber})")
 
                             # Format log messages
-                            log_output = "<br>".join([msg for msg in log_messages if msg])
+                            log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
                             results.append(f"<div style='margin-left: 20px; padding: 10px;'>{log_output}</div>")
 
                             # Add status check
                             if pingredisNode(nodeIP, portNumber):
-                                results.append(f"<p style='color: green;'>Node {nodeIP}:{portNumber} restarted successfully.</p>")
+                                results.append(f"<p style='color: green;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} restarted successfully.</p>")
                             else:
-                                results.append(f"<p style='color: red;'>Node {nodeIP}:{portNumber} failed to restart!</p>")
+                                results.append(f"<p style='color: red;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} failed to restart!</p>")
 
                             # Wait between restarts if specified
                             if wait_seconds > 0 and node_index < len(pareNodes):
@@ -1170,7 +1165,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                         except Exception as e:
                             # Restore original logWrite in case of error
                             globals()['logWrite'] = original_logWrite
-                            results.append(f"<p style='color: red;'>Error restarting node {nodeIP}:{portNumber}: {str(e)}</p>")
+                            results.append(f"<p style='color: red;'>Error restarting node {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.safe_error(e)}</p>")
 
         # Then restart master nodes if requested
         if restart_masters:
@@ -1188,11 +1183,11 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                             # Check if we've already restarted this node (might have been promoted from slave)
                             node_key = f"Node#{node_index} ({nodeIP}:{portNumber})"
                             if node_key in restarted_nodes:
-                                results.append(f"<p>Skipping master node {nodeIP}:{portNumber} (Node #{node_index}) - already restarted.</p>")
+                                results.append(f"<p>Skipping master node {sec.esc(nodeIP)}:{sec.esc(portNumber)} (Node #{node_index}) - already restarted.</p>")
                                 continue
 
                             # Perform restart
-                            results.append(f"<p>Restarting master node {nodeIP}:{portNumber} (Node #{node_index})...</p>")
+                            results.append(f"<p>Restarting master node {sec.esc(nodeIP)}:{sec.esc(portNumber)} (Node #{node_index})...</p>")
 
                             try:
                                 # Store original logWrite function
@@ -1225,14 +1220,14 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                                 globals()['logWrite'] = original_logWrite
 
                                 # Format log messages
-                                log_output = "<br>".join([msg for msg in log_messages if msg])
+                                log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
                                 results.append(f"<div style='margin-left: 20px; padding: 10px;'>{log_output}</div>")
 
                                 # Add status check
                                 if pingredisNode(nodeIP, portNumber):
-                                    results.append(f"<p style='color: green;'>Node {nodeIP}:{portNumber} restarted successfully.</p>")
+                                    results.append(f"<p style='color: green;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} restarted successfully.</p>")
                                 else:
-                                    results.append(f"<p style='color: red;'>Node {nodeIP}:{portNumber} failed to restart!</p>")
+                                    results.append(f"<p style='color: red;'>Node {sec.esc(nodeIP)}:{sec.esc(portNumber)} failed to restart!</p>")
 
                                 # Wait between restarts if specified
                                 if wait_seconds > 0 and node_index < len(pareNodes):
@@ -1242,7 +1237,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
                             except Exception as e:
                                 # Restore original logWrite in case of error
                                 globals()['logWrite'] = original_logWrite
-                                results.append(f"<p style='color: red;'>Error restarting node {nodeIP}:{portNumber}: {str(e)}</p>")
+                                results.append(f"<p style='color: red;'>Error restarting node {sec.esc(nodeIP)}:{sec.esc(portNumber)}: {sec.safe_error(e)}</p>")
 
         # Check final cluster state
         results.append("<h3>Final Cluster State</h3>")
@@ -1258,7 +1253,7 @@ def rolling_restart_wv(wait_minutes=0, restart_masters=True):
         return "".join(results)
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 
 def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode=False):
@@ -1276,6 +1271,13 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
     if not command:
         return "<p style='color: red;'>Error: No command specified.</p>"
 
+    # Free-form command: split like a shell would, but hand every argument to redis-cli as plain data
+    # (no shell interpretation, so pipes, redirects, $(...) and ; are not executed on the manager host).
+    try:
+        redis_command = sec.redis_args(command)
+    except sec.InputError as e:
+        return f"<p style='color: red;'>Error: {sec.esc(sec.public_message(e))}</p>"
+
     if only_masters and cluster_mode:
         return "<p style='color: red;'>Error: choose either master-only mode or cluster mode, not both.</p>"
 
@@ -1284,7 +1286,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
     success_count = 0
 
     try:
-        results.append(f"<h3>Executing command: <code>{command}</code></h3>")
+        results.append(f"<h3>Executing command: <code>{sec.esc(command)}</code></h3>")
         results.append(f"<p>Cluster Mode: {'Yes' if cluster_mode else 'No'}</p>")
 
         if cluster_mode:
@@ -1309,10 +1311,9 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
             node_type = "Master" if is_master else "Slave"
 
             try:
-                cmd_status, cmd_output = subprocess.getstatusoutput(
-                    redisConnectCmd(nodeIP, portNumber, command, cluster_mode))
+                cmd_status, cmd_output = runArgs(redisCliArgs(nodeIP, portNumber, redis_command, cluster_mode))
 
-                output_lines = cmd_output.strip().split('\n')
+                output_lines = [sec.esc(line) for line in cmd_output.strip().split('\n')]
                 formatted_output = "<br>".join(output_lines)
 
                 if cmd_status == 0:
@@ -1338,7 +1339,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                 results.append(f"""
                 <div style='margin: 10px 0; padding: 10px; border-left: 4px solid red;'>
                     <h4>Cluster node {nodeIP}:{portNumber} ({node_type}) - Error</h4>
-                    <p style='color: red;'>Error executing command: {str(e)}</p>
+                    <p style='color: red;'>Error executing command: {sec.safe_error(e)}</p>
                 </div>
                 """)
 
@@ -1365,11 +1366,10 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                 if pingredisNode(nodeIP, portNumber):
                     try:
                         # Execute the command
-                        cmd_status, cmd_output = subprocess.getstatusoutput(
-                            redisConnectCmd(nodeIP, portNumber, command, cluster_mode))
+                        cmd_status, cmd_output = runArgs(redisCliArgs(nodeIP, portNumber, redis_command, cluster_mode))
 
                         # Format output for display
-                        output_lines = cmd_output.strip().split('\n')
+                        output_lines = [sec.esc(line) for line in cmd_output.strip().split('\n')]
                         formatted_output = "<br>".join(output_lines)
 
                         if cmd_status == 0:
@@ -1392,7 +1392,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
                         results.append(f"""
                         <div style='margin: 10px 0; padding: 10px; border-left: 4px solid red;'>
                             <h4>Node {nodeIP}:{portNumber} ({node_type}) - Error</h4>
-                            <p style='color: red;'>Error executing command: {str(e)}</p>
+                            <p style='color: red;'>Error executing command: {sec.safe_error(e)}</p>
                         </div>
                         """)
                 else:
@@ -1416,7 +1416,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
         return "".join(results)
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 
 def show_redis_log_wv(redisNode, line_count=50):
@@ -1441,7 +1441,7 @@ def show_redis_log_wv(redisNode, line_count=50):
         except ValueError:
             return "<p style='color: red;'>Error: Invalid line count specified.</p>"
 
-        nodeIP, portNumber = redisNode.split(':')
+        nodeIP, portNumber = sec.split_node(redisNode)
 
         # Find the node details in pareNodes
         node_details = None
@@ -1454,32 +1454,31 @@ def show_redis_log_wv(redisNode, line_count=50):
                 break
 
         if not node_details:
-            return f"<p style='color: red;'>Error: Node {redisNode} not found or is inactive in configuration.</p>"
+            return f"<p style='color: red;'>Error: Node {sec.esc(redisNode)} not found or is inactive in configuration.</p>"
 
         # Construct the log file path based on node information
         log_file_path = f"{redisLogDir}redisN{node_index}_P{portNumber}.log"
 
         # Check if server is reachable
         if not pingServer(nodeIP):
-            return f"<p style='color: red;'>Error: Server {nodeIP} is not reachable.</p>"
+            return f"<p style='color: red;'>Error: Server {sec.esc(nodeIP)} is not reachable.</p>"
 
         # Get the log content
         # Check if node is on local server using the comprehensive detection
         if is_local_server(nodeIP):
             # Local server
-            cmd = f"tail -n {line_count} {log_file_path}"
-            status, output = subprocess.getstatusoutput(cmd)
+            status, output = runArgs(['tail', '-n', str(line_count), log_file_path])
         else:
             # Remote server
-            cmd = f"ssh -q -o \"StrictHostKeyChecking no\" {pareOSUser}@{nodeIP} -C \"tail -n {line_count} {log_file_path}\""
-            status, output = subprocess.getstatusoutput(cmd)
+            remote_cmd = f"tail -n {line_count} {shq(log_file_path)}"
+            status, output = runArgs(sshArgs(nodeIP, remote_cmd))
 
         if status != 0:
             # Use error-message class for consistency
             return f"""
             <div class="error-message">
-                <p>Error retrieving log file: {log_file_path}</p>
-                <p>Error message: {output}</p>
+                <p>Error retrieving log file: {sec.esc(log_file_path)}</p>
+                <p>Error message: {sec.esc(output)}</p>
                 <p>Make sure the Redis log file exists and is accessible.</p>
             </div>
             """
@@ -1488,7 +1487,8 @@ def show_redis_log_wv(redisNode, line_count=50):
         log_lines = output.splitlines()
         formatted_logs = []
 
-        for line in log_lines:
+        for raw_line in log_lines:
+            line = sec.esc(raw_line)
             # Apply classes for different log levels
             if "warning" in line.lower():
                 # Use class, remove inline style
@@ -1512,7 +1512,7 @@ def show_redis_log_wv(redisNode, line_count=50):
         """
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {str(e)}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
 
 def add_delete_node_wv(operation, node_info=None):
@@ -1542,6 +1542,17 @@ def add_delete_node_wv(operation, node_info=None):
             cpuCoreIDs = node_info.get('cpuCoreIDs', '')
             nodeType = node_info.get('nodeType', '')
             masterID = node_info.get('masterID', '')
+
+            # Strict validation: these values end up in a shell command and in pareNodeList.py (executable Python)
+            try:
+                serverIP = sec.valid_host(serverIP, 'server IP')
+                serverPORT = sec.valid_port(serverPORT)
+                maxMemSize = sec.valid_memory(maxMemSize)
+                cpuCoreIDs = sec.valid_cpu_list(cpuCoreIDs)
+                nodeType = sec.valid_choice(nodeType, ('master', 'slave-specific'), 'node type')
+                masterID = sec.valid_node_id(masterID) if masterID else ''
+            except sec.InputError as e:
+                return f"<p style='color: red;'>Error: {sec.esc(sec.public_message(e))}</p>"
 
             # Input validation
             if not validIP(serverIP):
@@ -1614,7 +1625,7 @@ def add_delete_node_wv(operation, node_info=None):
                         globals()['logWrite'] = original_logWrite
 
                         # Format captured logs
-                        log_output = "<br>".join([msg for msg in log_messages if msg])
+                        log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                         return f"""
                         <div>
@@ -1637,7 +1648,7 @@ def add_delete_node_wv(operation, node_info=None):
                         globals()['logWrite'] = original_logWrite
 
                         # Format captured logs
-                        log_output = "<br>".join([msg for msg in log_messages if msg])
+                        log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                         return f"""
                         <div>
@@ -1661,7 +1672,7 @@ def add_delete_node_wv(operation, node_info=None):
                     globals()['logWrite'] = original_logWrite
 
                     # Format captured logs
-                    log_output = "<br>".join([msg for msg in log_messages if msg])
+                    log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                     return f"""
                     <div>
@@ -1689,7 +1700,7 @@ def add_delete_node_wv(operation, node_info=None):
                     globals()['logWrite'] = original_logWrite
 
                     # Format captured logs
-                    log_output = "<br>".join([msg for msg in log_messages if msg])
+                    log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                     return f"""
                     <div>
@@ -1726,7 +1737,7 @@ def add_delete_node_wv(operation, node_info=None):
 
                 if result:
                     # Add node to pareNodes
-                    nodeStr = f"pareNodes.append([['{serverIP}'],['{serverPORT}'],['{cpuCoreIDs}'],['{maxMemSize}'],True])"
+                    nodeStr = f"pareNodes.append([[{serverIP!r}],[{serverPORT!r}],[{cpuCoreIDs!r}],[{maxMemSize!r}],True])"
                     fileAppendWrite("pareNodeList.py", f'\n#### This node was added by paredicma web UI at {get_datetime()}\n{nodeStr}')
 
                     # Reload the node configuration
@@ -1739,17 +1750,17 @@ def add_delete_node_wv(operation, node_info=None):
                     <div>
                         <p style='color: green;'>Successfully added node to cluster</p>
                         <ul>
-                            <li><strong>IP:PORT:</strong> {serverIP}:{serverPORT}</li>
-                            <li><strong>Type:</strong> {type_info}</li>
-                            <li><strong>Memory:</strong> {maxMemSize}</li>
-                            <li><strong>CPU Cores:</strong> {cpuCoreIDs}</li>
+                            <li><strong>IP:PORT:</strong> {sec.esc(serverIP)}:{sec.esc(serverPORT)}</li>
+                            <li><strong>Type:</strong> {sec.esc(type_info)}</li>
+                            <li><strong>Memory:</strong> {sec.esc(maxMemSize)}</li>
+                            <li><strong>CPU Cores:</strong> {sec.esc(cpuCoreIDs)}</li>
                         </ul>
                         <p>The node has been added to the Redis cluster and the configuration has been updated.</p>
                     </div>
                     """
                 else:
                     # Format captured logs
-                    log_output = "<br>".join([msg for msg in log_messages if msg])
+                    log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                     return f"""
                     <div>
@@ -1785,7 +1796,7 @@ def add_delete_node_wv(operation, node_info=None):
                 cpuCoreIDs = pareNodes[node_id_int - 1][2][0]
                 maxMemSize = pareNodes[node_id_int - 1][3][0]
             except (IndexError, KeyError) as e:
-                return f"<p style='color: red;'>Error accessing node details for node {node_id}: {str(e)}</p>"
+                return f"<p style='color: red;'>Error accessing node details for node {node_id}: {sec.safe_error(e)}</p>"
 
             # Capture logs during deletion
             original_logWrite = logWrite
@@ -1841,7 +1852,7 @@ def add_delete_node_wv(operation, node_info=None):
                 globals()['logWrite'] = original_logWrite
 
                 # Format log messages
-                log_output = "<br>".join([msg for msg in log_messages if msg])
+                log_output = "<br>".join([sec.esc(msg) for msg in log_messages if msg])
 
                 if deletion_successful:
                     # Update pareNodeList.py file
@@ -1906,7 +1917,7 @@ def add_delete_node_wv(operation, node_info=None):
                         return f"""
                         <div>
                             <p style='color: orange;'>Node was deleted from cluster, but failed to update config file</p>
-                            <p>Error: {str(config_error)}</p>
+                            <p>Error: {sec.safe_error(config_error)}</p>
                             <p>You may need to manually update the pareNodeList.py file.</p>
                             <h4>Deletion Details:</h4>
                             <pre style='padding: 10px; overflow-x: auto;'>{log_output}</pre>
@@ -1954,7 +1965,7 @@ def add_delete_node_wv(operation, node_info=None):
         trace = traceback.format_exc()
         return f"""
         <div>
-            <p style='color: red;'>An unexpected error occurred: {str(e)}</p>
+            <p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>
             <pre style='padding: 10px; overflow-x: auto; font-size: 12px;'>{trace}</pre>
             <p>Please report this error to the administrator.</p>
         </div>
@@ -1985,7 +1996,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
         except ValueError as e:
             return f"""
             <div class="error-message">
-                <p>Invalid input parameters: {str(e)}</p>
+                <p>Invalid input parameters: {sec.safe_error(e)}</p>
                 <p>Please provide valid node IDs and number of slots.</p>
             </div>
             """
@@ -2020,12 +2031,8 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             log_messages.append(f"Getting slot information from node {nodeIP}:{portNumber}")
 
             # Verify node IDs exist in the cluster
-            node_check_cmd = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
-            if redisPwdAuthentication == 'on':
-                node_check_cmd += f" -a {redisPwd}"
-
             try:
-                nodes_output = subprocess.check_output(node_check_cmd, shell=True).decode()
+                nodes_output = subprocess.check_output(redisClusterArgs('check', f'{nodeIP}:{portNumber}')).decode()
                 # Check if fromNodeID and toNodeID are valid
                 if fromNodeID_str not in nodes_output:
                     return f"""
@@ -2044,7 +2051,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             except subprocess.CalledProcessError as e:
                 return f"""
                 <div class="error-message">
-                    <p>Error verifying node IDs: {str(e)}</p>
+                    <p>Error verifying node IDs: {sec.safe_error(e)}</p>
                     <p>Please ensure the cluster is accessible and try again.</p>
                 </div>
                 """
@@ -2058,7 +2065,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             # Check result and format the response
             if result:
                 # Format captured logs
-                log_output = "<br>".join([msg.replace('\n', '<br>') for msg in log_messages])
+                log_output = "<br>".join([sec.esc(msg).replace("\n", "<br>") for msg in log_messages])
 
                 return f"""
                 <div class="response-container">
@@ -2073,7 +2080,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 """
             else:
                 # Format captured logs for error case
-                log_output = "<br>".join([msg.replace('\n', '<br>') for msg in log_messages])
+                log_output = "<br>".join([sec.esc(msg).replace("\n", "<br>") for msg in log_messages])
 
                 return f"""
                 <div class="error-message">
@@ -2096,7 +2103,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
         return f"""
         <div class="error-message">
             <h3>Unexpected Error</h3>
-            <p>An error occurred during slot migration: {str(e)}</p>
+            <p>An error occurred during slot migration: {sec.safe_error(e)}</p>
             <pre style="font-size: 12px;">{trace}</pre>
             <p>Please report this issue to the administrator.</p>
         </div>
@@ -2120,11 +2127,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
                 shell=True).decode()
 
             # Get cluster check information for slots, keys and replicas
-            clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
-            if redisPwdAuthentication == 'on':
-                clusterString += f" -a {redisPwd}"
-
-            check_output = subprocess.check_output(clusterString, shell=True).decode()
+            check_output = subprocess.check_output(redisClusterArgs('check', f'{nodeIP}:{portNumber}')).decode()
 
             # Extract the summary information from the check output
             node_stats = {}  # Dictionary to store node stats keyed by node ID
@@ -2201,7 +2204,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
             """
 
         except subprocess.CalledProcessError as e:
-            html_content += f"<p style='color: red;'>Error retrieving cluster information: {str(e)}</p>"
+            html_content += f"<p style='color: red;'>Error retrieving cluster information: {sec.safe_error(e)}</p>"
 
         return html_content
 
@@ -2211,7 +2214,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
         return f"""
         <div class="error-message">
             <h3>Error Retrieving Cluster Information</h3>
-            <p>An error occurred: {str(e)}</p>
+            <p>An error occurred: {sec.safe_error(e)}</p>
             <pre>{trace}</pre>
         </div>
         """
@@ -2229,19 +2232,23 @@ def download_redis_version_wv(redis_filename: str):
     Returns:
         An HTML string indicating the result of the download attempt.
     """
+    try:
+        redis_filename = sec.valid_download_name(redis_filename)
+    except sec.InputError as e:
+        return f"<div class=\"error-message\"><p>{sec.esc(sec.public_message(e))}</p></div>"
     base_url = "https://download.redis.io/releases/"
     download_url = f"{base_url}{redis_filename}"
     # Tarballs are kept under redisBinaryBase, not in the working directory
     download_dir = redisTarballDir().rstrip('/')
     os.makedirs(download_dir, exist_ok=True)
-    download_path = os.path.join(download_dir, redis_filename)
+    download_path = sec.safe_join(download_dir, redis_filename)
 
     # First check if the file already exists (tarball directory, or the working directory for older downloads)
     existing_path = findRedisTarball(redis_filename)
     if existing_path:
         return f"""
         <div class="warning-message" id="file-exists-message">
-            <p>File '{redis_filename}' already exists in '{os.path.dirname(existing_path)}'!</p>
+            <p>File '{sec.esc(redis_filename)}' already exists in '{sec.esc(os.path.dirname(existing_path))}'!</p>
             <p>You can use the existing file for extraction and compilation.</p>
         </div>
         """
@@ -2259,14 +2266,14 @@ def download_redis_version_wv(redis_filename: str):
         print(f"Checking availability: {download_url}")
         check_process = subprocess.run(check_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=False)
         if check_process.returncode != 0:
-            error_message = f"File not found at {download_url} or network error."
+            error_message = f"File not found at {sec.esc(download_url)} or network error."
             if "404 Not Found" in check_process.stderr:
-                error_message = f"Error: Release file '{redis_filename}' not found on redis.io. Please check the version."
+                error_message = f"Error: Release file '{sec.esc(redis_filename)}' not found on redis.io. Please check the version."
             return f"""
             <div class="error-message">
                 <p>Download Check Failed:</p>
                 <p>{error_message}</p>
-                <pre>{check_process.stderr}</pre>
+                <pre>{sec.esc(check_process.stderr)}</pre>
             </div>
             """
 
@@ -2278,15 +2285,15 @@ def download_redis_version_wv(redis_filename: str):
         if os.path.exists(download_path):
             return f"""
             <div class="success-message">
-                <p>Successfully downloaded '{redis_filename}' to '{download_dir}'.</p>
+                <p>Successfully downloaded '{sec.esc(redis_filename)}' to '{sec.esc(download_dir)}'.</p>
             </div>
             """
         else:
             # This case might occur if wget succeeded (returncode 0) but the file isn't there.
             return f"""
             <div class="error-message">
-                <p>Download command executed but file not found at '{download_path}'.</p>
-                <pre>Wget stdout: {download_process.stdout}\nWget stderr: {download_process.stderr}</pre>
+                <p>Download command executed but file not found at '{sec.esc(download_path)}'.</p>
+                <pre>Wget stdout: {sec.esc(download_process.stdout)}\nWget stderr: {sec.esc(download_process.stderr)}</pre>
             </div>
             """
 
@@ -2294,8 +2301,8 @@ def download_redis_version_wv(redis_filename: str):
         # Handle cases where wget fails (e.g., network issues during download)
         return f"""
         <div class="error-message">
-            <p>Error downloading '{redis_filename}':</p>
-            <pre>{e.stderr}</pre>
+            <p>Error downloading '{sec.esc(redis_filename)}':</p>
+            <pre>{sec.esc(e.stderr)}</pre>
         </div>
         """
     except FileNotFoundError:
@@ -2305,11 +2312,10 @@ def download_redis_version_wv(redis_filename: str):
         </div>
         """
     except Exception as e:
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <p>An unexpected error occurred during download:</p>
-            <pre>{str(e)}\n{trace}</pre>
+            <pre>{sec.safe_error(e)}</pre>
         </div>
         """
 
@@ -2328,8 +2334,9 @@ def upload_redis_version_wv(upload_file, filename):
     """
     try:
         # Validate filename format
-        import re
-        if not re.match(r'^redis-\d+\.\d+\.\d+\.tar\.gz$', filename):
+        try:
+            filename = sec.valid_tarball(filename)
+        except sec.InputError:
             return """
             <div class="error-message">
                 <p>Invalid Redis package filename format.</p>
@@ -2340,13 +2347,13 @@ def upload_redis_version_wv(upload_file, filename):
         # Tarballs are kept under redisBinaryBase, not in the working directory
         download_dir = redisTarballDir().rstrip('/')
         os.makedirs(download_dir, exist_ok=True)
-        file_path = os.path.join(download_dir, filename)
+        file_path = sec.safe_join(download_dir, filename)
 
         # Check if file already exists (tarball directory, or the working directory for older uploads)
         if findRedisTarball(filename):
             return f"""
             <div class="warning-message" id="file-exists-message">
-                <p>File {filename} already exists!</p>
+                <p>File {sec.esc(filename)} already exists!</p>
                 <p>You can use the existing file for extraction and compilation.</p>
             </div>
             """
@@ -2358,18 +2365,15 @@ def upload_redis_version_wv(upload_file, filename):
         # Return success message
         return f"""
         <div class="success-message">
-            <p>Successfully uploaded {filename}</p>
+            <p>Successfully uploaded {sec.esc(filename)}</p>
             <p>The file is ready for extraction and compilation.</p>
         </div>
         """
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
-            <p>Error uploading file: {str(e)}</p>
-            <pre>{trace}</pre>
+            <p>Error uploading file: {sec.safe_error(e)}</p>
         </div>
         """
 
@@ -2477,7 +2481,7 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
         <div class="error-message">
             <h4 style="color: orange; font-weight: bold;">Unexpected Error</h4>
             <p>An error occurred while extracting and compiling Redis:</p>
-            <p style="color: orange;">{str(e)}</p>
+            <p style="color: orange;">{sec.safe_error(e)}</p>
             <pre style="padding: 10px; border-left: 4px solid orange;">{trace}</pre>
         </div>
         """
@@ -2497,15 +2501,15 @@ def copy_redis_binary_remote_wv(server_ip, redis_version, source_dir):
     """
     dest_dir = f"{redisBinaryBase}redis-{redis_version}"
 
-    mkdir_status, mkdir_output = subprocess.getstatusoutput(f"ssh {pareOSUser}@{server_ip} 'mkdir -p {dest_dir}'")
+    mkdir_status, mkdir_output = runArgs(sshArgs(server_ip, 'mkdir -p ' + shq(dest_dir), options=(), compress=False))
     if mkdir_status != 0:
         return {
             'success': False,
             'message': f'Failed to create directory on {server_ip}: {mkdir_output}'
         }
 
-    copy_status, copy_output = subprocess.getstatusoutput(
-        f"rsync -a --delete {source_dir} {pareOSUser}@{server_ip}:{dest_dir}/"
+    copy_status, copy_output = runArgs(
+        ['rsync', '-a', '--delete', source_dir, f'{pareOSUser}@{server_ip}:{dest_dir}/']
     )
     if copy_status != 0:
         return {
@@ -2536,7 +2540,7 @@ def copy_redis_binary_local_wv(redis_version, source_dir):
         return {'success': True, 'message': f'Redis {redis_version} is already in {dest_dir}'}
 
     os.makedirs(dest_dir, exist_ok=True)
-    copy_status, copy_output = subprocess.getstatusoutput(f"rsync -a {source_dir} {dest_dir}/")
+    copy_status, copy_output = runArgs(['rsync', '-a', source_dir, dest_dir + '/'])
     if copy_status != 0:
         return {
             'success': False,
@@ -2563,14 +2567,12 @@ def redis_binary_runs_wv(server_ip, binary_path, redis_version):
         True if the binary runs and reports the expected version
     """
     if is_local_server(server_ip):
-        version_cmd = f'{binary_path} --version'
+        version_cmd = [binary_path, '--version']
     else:
-        version_cmd = (
-            f'ssh -q -o BatchMode=yes -o ConnectTimeout=5 -o "StrictHostKeyChecking no" '
-            f'{pareOSUser}@{server_ip} "{binary_path} --version"'
-        )
+        version_cmd = sshArgs(server_ip, shq(binary_path) + ' --version',
+                              ('-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking no'), compress=False)
 
-    version_status, version_output = subprocess.getstatusoutput(version_cmd)
+    version_status, version_output = runArgs(version_cmd)
     return version_status == 0 and f'v={redis_version}' in version_output
 
 
@@ -2581,6 +2583,8 @@ def redis_cli_wv(node_ip, port_number, redis_version, *command):
     Returns:
         stdout of the command, or None if the node could not be reached
     """
+    if not isSafeHost(node_ip):
+        return None
     cli_args = [f"{redisBinaryBase}redis-{redis_version}/src/redis-cli", '-h', node_ip, '-p', str(port_number), '--no-auth-warning']
     if redisPwdAuthentication == 'on':
         cli_args += ['-a', redisPwd]
@@ -2867,7 +2871,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
         <div class="error-message">
             <h4 style="color: orange; font-weight: bold;">Unexpected Error</h4>
             <p>An error occurred while distributing Redis binaries:</p>
-            <p style="color: orange;">{str(e)}</p>
+            <p style="color: orange;">{sec.safe_error(e)}</p>
             <pre style="padding: 10px; border-left: 4px solid orange;">{trace}</pre>
         </div>
         """
@@ -2952,36 +2956,6 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
             results.append(f"Processing slave node {i+1}/{len(slave_nodes)}: {node_display}")
             
             try:
-                # Check if we need to update redis.conf to use new version
-                if redis_version:
-                    results.append(f"Updating node {node_display} configuration to use Redis {redis_version}")
-                    
-                    # Construct the server path for the new Redis version
-                    new_redis_path = f"{redisBinaryBase}redis-{redis_version}/src"
-                    
-                    # Update the configuration file path
-                    conf_file = f"{redisConfigDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}.conf"
-                    
-                    if is_local_server(node['ip']):
-                        # Local server
-                        cmd = f"sed -i 's|^dir .*|dir {redisDataDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}/|' {conf_file} && " + \
-                              f"grep -q '^server-binary' {conf_file} && " + \
-                              f"sed -i 's|^server-binary .*|server-binary {new_redis_path}/redis-server|' {conf_file} || " + \
-                              f"echo 'server-binary {new_redis_path}/redis-server' >> {conf_file}"
-                    else:
-                        # Remote server
-                        cmd = f"ssh -q -o \"StrictHostKeyChecking no\" {pareOSUser}@{node['ip']} -C \"" + \
-                              f"sed -i 's|^dir .*|dir {redisDataDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}/|' {conf_file} && " + \
-                              f"grep -q '^server-binary' {conf_file} && " + \
-                              f"sed -i 's|^server-binary .*|server-binary {new_redis_path}/redis-server|' {conf_file} || " + \
-                              f"echo 'server-binary {new_redis_path}/redis-server' >> {conf_file}\""
-                    
-                    update_status, update_output = subprocess.getstatusoutput(cmd)
-                    if update_status == 0:
-                        results.append(f"<span style='color: green;'>✓ Successfully updated configuration for {node_display}</span>")
-                    else:
-                        results.append(f"<span style='color: orange;'>⚠ Warning: Could not update configuration: {update_output}</span>")
-                
                 # Perform the restart
                 if redis_version:
                     results.append(f"Restarting slave node with Redis {redis_version}: {node_display}")
@@ -3024,7 +2998,7 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
             
             except Exception as e:
                 error_count += 1
-                results.append(f"<span style='color: red;'>✗ Error processing {node_display}: {str(e)}</span>")
+                results.append(f"<span style='color: red;'>✗ Error processing {node_display}: {sec.safe_error(e)}</span>")
         
         # After all operations are complete, restore original values if needed
         if redis_version:
@@ -3085,7 +3059,7 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
         <div class="error-message">
             <h4 style="color: red; font-weight: bold;">Unexpected Error</h4>
             <p>An error occurred during the slave node restart process:</p>
-            <p style="color: red;">{str(e)}</p>
+            <p style="color: red;">{sec.safe_error(e)}</p>
             <pre style="padding: 10px; border-left: 4px solid red; max-height: 300px; overflow-y: auto;">{trace}</pre>
         </div>
         """
@@ -3096,6 +3070,7 @@ def update_redis_config_wv(new_redis_version):
     Update Redis version in configuration files for web UI.
     """
     try:
+        new_redis_version = sec.valid_version(new_redis_version)
         # Get current configuration
         from pareConfig import redisVersion, redisBinaryDir
 
@@ -3135,7 +3110,7 @@ def update_redis_config_wv(new_redis_version):
                     portNumber = pareNode[1][0]
                     version_cmd = redisConnectCmd(nodeIP, portNumber, 'info server | grep redis_version')
                     _, version_output = subprocess.getstatusoutput(version_cmd)
-                    node_info.append(f"<tr><td>{i}</td><td>{nodeIP}</td><td>{portNumber}</td><td>{version_output.strip()}</td></tr>")
+                    node_info.append(f"<tr><td>{i}</td><td>{sec.esc(nodeIP)}</td><td>{sec.esc(portNumber)}</td><td>{version_output.strip()}</td></tr>")
 
             node_table = f"""
             <table>
@@ -3172,7 +3147,7 @@ def update_redis_config_wv(new_redis_version):
         return f"""
         <div class="error-message">
             <h4 style="color: red; font-weight: bold;">Error Updating Configuration</h4>
-            <p>Error: {str(e)}</p>
+            <p>Error: {sec.safe_error(e)}</p>
             <pre>{trace}</pre>
         </div>
         """
@@ -3331,7 +3306,7 @@ def redisNodesVersionControl_wv():
         return f"""
         <div class="error-message">
             <h4>Error Retrieving Version Information</h4>
-            <p>An error occurred: {str(e)}</p>
+            <p>An error occurred: {sec.safe_error(e)}</p>
             <pre>{trace}</pre>
         </div>
         """
@@ -3387,7 +3362,7 @@ def get_available_redis_versions_wv():
             'compiled': [],
             'tarballs': [],
             'current': redisVersion,
-            'error': str(e)
+            'error': sec.safe_error(e)
         }
 
 
@@ -3556,7 +3531,7 @@ def get_cluster_preview_wv(replication_number=1):
         return f"""
         <div class="error-message">
             <h4>Error Generating Preview</h4>
-            <p>An error occurred: {str(e)}</p>
+            <p>An error occurred: {sec.safe_error(e)}</p>
             <pre>{trace}</pre>
         </div>
         """
@@ -3809,11 +3784,11 @@ def validate_cluster_nodes_wv():
         trace = traceback.format_exc()
         return {
             'valid': False,
-            'errors': [str(e)],
+            'errors': [sec.safe_error(e)],
             'html': f"""
             <div class="error-message">
                 <h4>❌ Validation Error</h4>
-                <p>An error occurred during validation: {str(e)}</p>
+                <p>An error occurred during validation: {sec.safe_error(e)}</p>
                 <pre>{trace}</pre>
             </div>
             """
@@ -4182,7 +4157,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                     <div class="error-box">
                         <strong>Errors:</strong>
                         <ul>
-                            {''.join(f'<li>{e}</li>' for e in errors)}
+                            {''.join(f'<li>{sec.esc(e)}</li>' for e in errors)}
                         </ul>
                     </div>
                 </div>
@@ -4228,7 +4203,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
         return f"""
         <div class="error-message">
             <h4 style="color: red;">❌ Cluster Creation Failed</h4>
-            <p>An unexpected error occurred: {str(e)}</p>
+            <p>An unexpected error occurred: {sec.safe_error(e)}</p>
             <pre>{trace}</pre>
         </div>
         """
@@ -4413,7 +4388,7 @@ def compile_redis_wv(tar_file, version, with_modules=None):
     except Exception as e:
         return {
             'success': False,
-            'message': str(e)
+            'message': sec.safe_error(e)
         }
 
 
@@ -4480,8 +4455,7 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
         # Copy tar file to remote server
         logWrite(pareLogFile, f':: {server_ip} :: Copying Redis tar file...')
         
-        scp_status, scp_output = subprocess.getstatusoutput(
-            f'scp {shlex.quote(tar_path)} {pareOSUser}@{server_ip}:{redisBinaryBase}')
+        scp_status, scp_output = runArgs(['scp', tar_path, f'{pareOSUser}@{server_ip}:{redisBinaryBase}'])
         
         if scp_status != 0:
             return {
@@ -4492,25 +4466,23 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
         # Extract and compile on remote server
         logWrite(pareLogFile, f':: {server_ip} :: Extracting and compiling Redis...')
         
-        remote_compile_cmd = (
-            f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{server_ip} -C "'
-            f'cd {redisBinaryBase} && '
-            f'rm -rf redis-{version} && '
-            f'tar -xvf {os.path.basename(tar_path)} && '
-            f'cd redis-{version} && '
-            + redisMakeCommand(with_modules, remote=True) + '"'
-        )
+        remote_compile_cmd = sshArgs(
+            server_ip,
+            'cd ' + shq(redisBinaryBase) + ' && '
+            + 'rm -rf ' + shq('redis-' + version) + ' && '
+            + 'tar -xvf ' + shq(os.path.basename(tar_path)) + ' && '
+            + 'cd ' + shq('redis-' + version) + ' && '
+            + redisMakeCommand(with_modules))
 
-        compile_status, compile_output = subprocess.getstatusoutput(remote_compile_cmd)
+        compile_status, compile_output = runArgs(remote_compile_cmd)
 
         # Check for successful compilation
         if redisBuildSucceeded(compile_output, with_modules):
             # Verify the binary exists
-            verify_cmd = (
-                f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{server_ip} -C "'
-                f'test -x {redisBinaryBase}redis-{version}/src/redis-server && echo EXISTS"'
-            )
-            verify_status, verify_output = subprocess.getstatusoutput(verify_cmd)
+            verify_cmd = sshArgs(
+                server_ip,
+                'test -x ' + shq(f'{redisBinaryBase}redis-{version}/src/redis-server') + ' && echo EXISTS')
+            verify_status, verify_output = runArgs(verify_cmd)
             
             if 'EXISTS' in verify_output:
                 logWrite(pareLogFile, f':: {server_ip} :: Redis compiled and binary verified.')
@@ -4532,7 +4504,7 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
     except Exception as e:
         return {
             'success': False,
-            'message': str(e)
+            'message': sec.safe_error(e)
         }
 
 
@@ -4555,19 +4527,19 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
         else:
             binary_dir = redisBinaryDir
         
-        # Build cluster create command
+        # Build cluster create command (every node address is quoted)
+        node_list = str(nodes_string).split()
         if replication_number == '0':
-            cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_string} --cluster-yes"
+            cluster_args = [binary_dir + 'src/redis-cli', '--cluster', 'create'] + node_list + ['--cluster-yes']
         else:
-            cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_string} --cluster-replicas {replication_number} --cluster-yes"
-        
+            cluster_args = [binary_dir + 'src/redis-cli', '--cluster', 'create'] + node_list + ['--cluster-replicas', str(replication_number), '--cluster-yes']
         if redisPwdAuthentication == 'on':
-            cluster_string += f' -a {redisPwd}'
-        
-        logWrite(pareLogFile, f':: Cluster create string: {cluster_string}')
-        
+            cluster_args += ['-a', str(redisPwd)]
+
+        logWrite(pareLogFile, f':: Cluster create string: {cmdText(cluster_args)}')
+
         # Execute cluster creation
-        status, output = subprocess.getstatusoutput(cluster_string)
+        status, output = runArgs(cluster_args)
         
         # Check for success indicators
         if status == 0 and ('[OK]' in output or 'All 16384 slots covered' in output):
@@ -4586,7 +4558,7 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
     except Exception as e:
         return {
             'success': False,
-            'message': str(e)
+            'message': sec.safe_error(e)
         }
 
 
@@ -4769,7 +4741,7 @@ def ai_cluster_health_wv(thinking: bool = False) -> str:
     except ImportError:
         return '<div class="error-box">pareAI module not found. Ensure pareAI.py is in the project directory.</div>'
     except Exception as e:
-        return '<div class="error-box">AI cluster analysis failed: ' + str(e) + '</div>'
+        return '<div class="error-box">AI cluster analysis failed: ' + sec.safe_error(e) + '</div>'
 
 
 def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = False) -> str:
@@ -4827,4 +4799,4 @@ def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = F
     except ImportError:
         return '<div class="error-box">pareAI module not found. Ensure pareAI.py is in the project directory.</div>'
     except Exception as e:
-        return '<div class="error-box">AI log analysis failed: ' + str(e) + '</div>'
+        return '<div class="error-box">AI log analysis failed: ' + sec.safe_error(e) + '</div>'

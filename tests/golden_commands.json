@@ -1,0 +1,510 @@
+{
+ "addMaster [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  "/opt/redis/src/redis-cli --cluster add-node 10.9.0.3:7009 10.9.0.1:7001"
+ ],
+ "addMaster [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  "/opt/redis/src/redis-cli --cluster add-node 10.9.0.3:7009 10.9.0.1:7001 -a secret123 "
+ ],
+ "addSlave [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  [
+   "/opt/redis/src/redis-cli",
+   "-h",
+   "10.9.0.1",
+   "-p",
+   "7001",
+   "--no-auth-warning",
+   "-a",
+   "secret123",
+   "CLUSTER",
+   "NODES"
+  ],
+  "/opt/redis/src/redis-cli --cluster add-node 10.9.0.3:7009 10.9.0.1:7001 --cluster-slave --cluster-master-id 07c37dfeb235213a872192d90877d0cd55635b97"
+ ],
+ "addSlave [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  [
+   "/opt/redis/src/redis-cli",
+   "-h",
+   "10.9.0.1",
+   "-p",
+   "7001",
+   "--no-auth-warning",
+   "-a",
+   "secret123",
+   "CLUSTER",
+   "NODES"
+  ],
+  "/opt/redis/src/redis-cli --cluster add-node 10.9.0.3:7009 10.9.0.1:7001 --cluster-slave --cluster-master-id 07c37dfeb235213a872192d90877d0cd55635b97 -a secret123 "
+ ],
+ "clusterCheck [pwd off]": [
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001"
+ ],
+ "clusterCheck [pwd on]": [
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001 -a secret123 "
+ ],
+ "clusterFix [pwd off]": [
+  "/opt/redis/src/redis-cli --cluster fix 10.9.0.1:7001"
+ ],
+ "clusterFix [pwd on]": [
+  "/opt/redis/src/redis-cli --cluster fix 10.9.0.1:7001 -a secret123 "
+ ],
+ "clusterInfo [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES |  grep master",
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001"
+ ],
+ "clusterInfo [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES |  grep master",
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001 -a secret123 "
+ ],
+ "compileRemote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/rbase/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "scp /opt/rbase/tarballs/redis-8.0.2.tar.gz redisuser@10.9.0.2:/opt/rbase/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"cd /opt/rbase/ && tar -xvf redis-8.0.2.tar.gz && cd redis-8.0.2 && export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:/usr/local/llvm/bin:/usr/lib/llvm-21/bin:\\$HOME/.local/bin:\\$HOME/.cargo/bin:\\$PATH; make -j\\$(getconf _NPROCESSORS_ONLN) all\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"test -x /opt/rbase/redis-8.0.2/src/redis-server && echo EXISTS\""
+ ],
+ "compileRemote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/rbase/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "scp /opt/rbase/tarballs/redis-8.0.2.tar.gz redisuser@10.9.0.2:/opt/rbase/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"cd /opt/rbase/ && tar -xvf redis-8.0.2.tar.gz && cd redis-8.0.2 && export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:/usr/local/llvm/bin:/usr/lib/llvm-21/bin:\\$HOME/.local/bin:\\$HOME/.cargo/bin:\\$PATH; make -j\\$(getconf _NPROCESSORS_ONLN) all\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"test -x /opt/rbase/redis-8.0.2/src/redis-server && echo EXISTS\""
+ ],
+ "compileRemote plain [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/rbase/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "scp /opt/rbase/tarballs/redis-8.0.2.tar.gz redisuser@10.9.0.2:/opt/rbase/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"cd /opt/rbase/ && tar -xvf redis-8.0.2.tar.gz && cd redis-8.0.2 && make\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"test -x /opt/rbase/redis-8.0.2/src/redis-server && echo EXISTS\""
+ ],
+ "compileRemote plain [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/rbase/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "scp /opt/rbase/tarballs/redis-8.0.2.tar.gz redisuser@10.9.0.2:/opt/rbase/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"cd /opt/rbase/ && tar -xvf redis-8.0.2.tar.gz && cd redis-8.0.2 && make\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"test -x /opt/rbase/redis-8.0.2/src/redis-server && echo EXISTS\""
+ ],
+ "confMaker local [pwd off]": [
+  "cp -f /tmp/pt/redisN1_P7001.conf /opt/conf/node1/"
+ ],
+ "confMaker local [pwd on]": [
+  "cp -f /tmp/pt/redisN1_P7001.conf /opt/conf/node1/"
+ ],
+ "confMaker remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"mkdir -p /opt/conf/node2/\"",
+  "scp /tmp/pt/redisN2_P7002.conf redisuser@10.9.0.2:/opt/conf/node2/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"ls /opt/conf/node2/redisN2_P7002.conf\""
+ ],
+ "confMaker remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"mkdir -p /opt/conf/node2/\"",
+  "scp /tmp/pt/redisN2_P7002.conf redisuser@10.9.0.2:/opt/conf/node2/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"ls /opt/conf/node2/redisN2_P7002.conf\""
+ ],
+ "copyBinary local [pwd off]": [
+  "rsync -a /opt/rbase/redis-8.1.0/ /opt/redis/"
+ ],
+ "copyBinary local [pwd on]": [
+  "rsync -a /opt/rbase/redis-8.1.0/ /opt/redis/"
+ ],
+ "copyBinary remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/redis/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "rsync -aqz /opt/rbase/redis-8.0.2/ redisuser@10.9.0.2:/opt/redis/"
+ ],
+ "copyBinary remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/redis/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "rsync -aqz /opt/rbase/redis-8.0.2/ redisuser@10.9.0.2:/opt/redis/"
+ ],
+ "delNode [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  "/opt/redis/src/redis-cli -h 192.168.1.17 -p 6373 --no-auth-warning -a secret123  cluster nodes | grep myself",
+  "/opt/redis/src/redis-cli --cluster del-node 10.9.0.1:7001 07c37dfeb235213a872192d90877d0cd55635b97 "
+ ],
+ "delNode [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  "/opt/redis/src/redis-cli -h 192.168.1.17 -p 6373 --no-auth-warning -a secret123  cluster nodes | grep myself",
+  "/opt/redis/src/redis-cli --cluster del-node 10.9.0.1:7001 07c37dfeb235213a872192d90877d0cd55635b97  -a secret123 "
+ ],
+ "dirMaker remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/data/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/conf/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/log/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/redis/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/tmp/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/var/run/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/conf/node2' ]; then echo yesThereIs; else echo noThereIsNot; fi\""
+ ],
+ "dirMaker remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/data/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/conf/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/log/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/redis/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/tmp/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/var/run/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/conf/node2' ]; then echo yesThereIs; else echo noThereIsNot; fi\""
+ ],
+ "kill local [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
+  "kill 99999999",
+  [
+   "ps",
+   "-ef"
+  ]
+ ],
+ "kill local [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
+  "kill 99999999",
+  [
+   "ps",
+   "-ef"
+  ]
+ ],
+ "kill remote [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"kill 99999999\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"ps -ef | grep redis-server | grep 99999999 | grep -v grep\""
+ ],
+ "kill remote [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"kill 99999999\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"ps -ef | grep redis-server | grep 99999999 | grep -v grep\""
+ ],
+ "killNode local [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep connected_slaves ",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep slave0",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
+  "kill 99999999 ",
+  [
+   "ps",
+   "-ef"
+  ]
+ ],
+ "killNode local [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep connected_slaves ",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info replication | grep role ",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep slave0",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info server | grep process_id:",
+  "kill 99999999 ",
+  [
+   "ps",
+   "-ef"
+  ]
+ ],
+ "killNode remote [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"kill  99999999\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\"'"
+ ],
+ "killNode remote [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"kill  99999999\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\"'"
+ ],
+ "makeCluster [pwd off]": [
+  "/opt/redis/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-replicas 1"
+ ],
+ "makeCluster [pwd on]": [
+  "/opt/redis/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-replicas 1 -a secret123 "
+ ],
+ "makeCluster r0 [pwd off]": [
+  "/opt/redis/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003"
+ ],
+ "makeCluster r0 [pwd on]": [
+  "/opt/redis/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 -a secret123 "
+ ],
+ "migrate nopwd [pwd off]": [
+  "date",
+  "./redis-8.0.2/src/redis-cli --cluster import 10.9.0.1:7001 --cluster-from 10.9.0.2:7002 --cluster-copy > /dev/null",
+  "date"
+ ],
+ "migrate nopwd [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG SET requirepass \"\" ",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  CONFIG SET requirepass \"\" ",
+  "date",
+  "./redis-8.0.2/src/redis-cli --cluster import 10.9.0.1:7001 --cluster-from 10.9.0.2:7002 --cluster-copy > /dev/null",
+  "date",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG SET requirepass secret123",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  CONFIG SET requirepass secret123"
+ ],
+ "migrate pwd [pwd off]": [
+  "./redis-8.0.2/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a oldpass Config set requirepass \"\"",
+  "date",
+  "./redis-8.0.2/src/redis-cli --cluster import 10.9.0.1:7001 --cluster-from 10.9.0.2:7002 --cluster-copy > /dev/null",
+  "date",
+  "./redis-8.0.2/src/redis-cli -h 10.9.0.2 -p 7002 Config set requirepass \"oldpass\""
+ ],
+ "migrate pwd [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG SET requirepass \"\" ",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  CONFIG SET requirepass \"\" ",
+  "./redis-8.0.2/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a oldpass Config set requirepass \"\"",
+  "date",
+  "./redis-8.0.2/src/redis-cli --cluster import 10.9.0.1:7001 --cluster-from 10.9.0.2:7002 --cluster-copy > /dev/null",
+  "date",
+  "./redis-8.0.2/src/redis-cli -h 10.9.0.2 -p 7002 Config set requirepass \"oldpass\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG SET requirepass secret123",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  CONFIG SET requirepass secret123"
+ ],
+ "platform local [pwd off]": [
+  "uname -sm"
+ ],
+ "platform local [pwd on]": [
+  "uname -sm"
+ ],
+ "platform remote [pwd off]": [
+  "ssh -q -o BatchMode=yes -o ConnectTimeout=8 -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 \"uname -sm\""
+ ],
+ "platform remote [pwd on]": [
+  "ssh -q -o BatchMode=yes -o ConnectTimeout=8 -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 \"uname -sm\""
+ ],
+ "reshard [pwd off]": [
+  "/opt/redis/src/redis-cli --cluster reshard 10.9.0.1:7001 --cluster-from 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-to 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-slots 100 --cluster-yes"
+ ],
+ "reshard [pwd on]": [
+  "/opt/redis/src/redis-cli --cluster reshard 10.9.0.1:7001 --cluster-from 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-to 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-slots 100 --cluster-yes -a secret123 "
+ ],
+ "reshardSilent [pwd off]": [
+  "/opt/redis/src/redis-cli --cluster reshard 10.9.0.1:7001 --cluster-from 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-to 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-slots 100 --cluster-yes"
+ ],
+ "reshardSilent [pwd on]": [
+  "/opt/redis/src/redis-cli --cluster reshard 10.9.0.1:7001 --cluster-from 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-to 07c37dfeb235213a872192d90877d0cd55635b97 --cluster-slots 100 --cluster-yes -a secret123 "
+ ],
+ "serverInfo local [pwd off]": [
+  "numactl --hardware",
+  "free -g",
+  "df -h"
+ ],
+ "serverInfo local [pwd on]": [
+  "numactl --hardware",
+  "free -g",
+  "df -h"
+ ],
+ "serverInfo remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"numactl --hardware\"",
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"free -g\"",
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"df -h\""
+ ],
+ "serverInfo remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"numactl --hardware\"",
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"free -g\"",
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"df -h\""
+ ],
+ "showLog local [pwd off]": [
+  "tail -20 /opt/log/redisN1_P7001.log"
+ ],
+ "showLog local [pwd on]": [
+  "tail -20 /opt/log/redisN1_P7001.log"
+ ],
+ "showLog remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"tail -20 /opt/log/redisN2_P7002.log\""
+ ],
+ "showLog remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"tail -20 /opt/log/redisN2_P7002.log\""
+ ],
+ "slotInfo [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER SLOTS",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES |  grep master",
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001"
+ ],
+ "slotInfo [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER SLOTS",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES |  grep master",
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001 -a secret123 "
+ ],
+ "sshAvailable [pwd off]": [
+  "ssh -o PasswordAuthentication=no -o ConnectTimeout=2 redisuser@10.9.0.2 exit"
+ ],
+ "sshAvailable [pwd on]": [
+  "ssh -o PasswordAuthentication=no -o ConnectTimeout=2 redisuser@10.9.0.2 exit"
+ ],
+ "start local cores [pwd off]": [
+  "cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start local cores [pwd on]": [
+  "cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start local pinned [pwd off]": [
+  "cd /opt/data/;numactl --physcpubind=1,2 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start local pinned [pwd on]": [
+  "cd /opt/data/;numactl --physcpubind=1,2 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start local plain [pwd off]": [
+  "cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start local plain [pwd on]": [
+  "cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote cores [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote cores [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote pinned [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;numactl --physcpubind=3 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote pinned [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;numactl --physcpubind=3 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote plain [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote plain [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "w compile remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/rbase/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "scp /opt/rbase/tarballs/redis-8.0.2.tar.gz redisuser@10.9.0.2:/opt/rbase/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"cd /opt/rbase/ && rm -rf redis-8.0.2 && tar -xvf redis-8.0.2.tar.gz && cd redis-8.0.2 && export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:/usr/local/llvm/bin:/usr/lib/llvm-21/bin:\\$HOME/.local/bin:\\$HOME/.cargo/bin:\\$PATH; make -j\\$(getconf _NPROCESSORS_ONLN) all\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"test -x /opt/rbase/redis-8.0.2/src/redis-server && echo EXISTS\""
+ ],
+ "w compile remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"if [ -d '/opt/rbase/' ]; then echo yesThereIs; else echo noThereIsNot; fi\"",
+  "scp /opt/rbase/tarballs/redis-8.0.2.tar.gz redisuser@10.9.0.2:/opt/rbase/",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"cd /opt/rbase/ && rm -rf redis-8.0.2 && tar -xvf redis-8.0.2.tar.gz && cd redis-8.0.2 && export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:/usr/local/llvm/bin:/usr/lib/llvm-21/bin:\\$HOME/.local/bin:\\$HOME/.cargo/bin:\\$PATH; make -j\\$(getconf _NPROCESSORS_ONLN) all\"",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"test -x /opt/rbase/redis-8.0.2/src/redis-server && echo EXISTS\""
+ ],
+ "w config [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG SET maxmemory 1gb",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG REWRITE",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG GET maxmemory",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG GET '*'",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG REWRITE",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  CONFIG REWRITE",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 SET a 'b c'",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123 SET a 'b c'",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info memory",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'tail -n 20 /opt/log/redisN2_P7002.log'"
+ ],
+ "w config [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG SET maxmemory 1gb",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG REWRITE",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG GET maxmemory",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG GET '*'",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CONFIG REWRITE",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  CONFIG REWRITE",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 SET a 'b c'",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123 SET a 'b c'",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123 info memory",
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'tail -n 20 /opt/log/redisN2_P7002.log'"
+ ],
+ "w copy local [pwd off]": [
+  "rsync -a /opt/rbase/.build/redis-8.0.2/ /opt/rbase/redis-8.0.2/"
+ ],
+ "w copy local [pwd on]": [
+  "rsync -a /opt/rbase/.build/redis-8.0.2/ /opt/rbase/redis-8.0.2/"
+ ],
+ "w copy remote [pwd off]": [
+  "ssh redisuser@10.9.0.2 'mkdir -p /opt/rbase/redis-8.0.2'",
+  "rsync -a --delete /opt/rbase/redis-8.0.2/ redisuser@10.9.0.2:/opt/rbase/redis-8.0.2/"
+ ],
+ "w copy remote [pwd on]": [
+  "ssh redisuser@10.9.0.2 'mkdir -p /opt/rbase/redis-8.0.2'",
+  "rsync -a --delete /opt/rbase/redis-8.0.2/ redisuser@10.9.0.2:/opt/rbase/redis-8.0.2/"
+ ],
+ "w getcmd local [pwd off]": [
+  "free -g"
+ ],
+ "w getcmd local [pwd on]": [
+  "free -g"
+ ],
+ "w getcmd remote [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"numactl --hardware\""
+ ],
+ "w getcmd remote [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C \"numactl --hardware\""
+ ],
+ "w make cluster [pwd off]": [
+  "/opt/rbase/redis-8.0.2/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-replicas 1 --cluster-yes"
+ ],
+ "w make cluster [pwd on]": [
+  "/opt/rbase/redis-8.0.2/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-replicas 1 --cluster-yes -a secret123"
+ ],
+ "w make cluster r0 [pwd off]": [
+  "/opt/rbase/redis-8.0.2/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-yes"
+ ],
+ "w make cluster r0 [pwd on]": [
+  "/opt/rbase/redis-8.0.2/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-yes -a secret123"
+ ],
+ "w restart slaves [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "kill  99999999"
+  ],
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\""
+  ],
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep redis_version"
+ ],
+ "w restart slaves [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "kill  99999999"
+  ],
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\""
+  ],
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep redis_version"
+ ],
+ "w runs local [pwd off]": [
+  "/opt/rbase/redis-8.0.2/src/redis-server --version"
+ ],
+ "w runs local [pwd on]": [
+  "/opt/rbase/redis-8.0.2/src/redis-server --version"
+ ],
+ "w runs remote [pwd off]": [
+  "ssh -q -o BatchMode=yes -o ConnectTimeout=5 -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 \"/opt/rbase/redis-8.0.2/src/redis-server --version\""
+ ],
+ "w runs remote [pwd on]": [
+  "ssh -q -o BatchMode=yes -o ConnectTimeout=5 -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 \"/opt/rbase/redis-8.0.2/src/redis-server --version\""
+ ],
+ "w slotInfo [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES | grep master",
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001"
+ ],
+ "w slotInfo [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  CLUSTER NODES | grep master",
+  "/opt/redis/src/redis-cli --cluster check 10.9.0.1:7001 -a secret123"
+ ],
+ "w verify master [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep connected_slaves "
+ ],
+ "w verify master [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  info replication | grep connected_slaves "
+ ]
+}

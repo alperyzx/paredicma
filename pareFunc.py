@@ -14,6 +14,114 @@ import shutil
 import tempfile
 import contextlib
 import shlex
+import re
+
+
+def shq(value):
+    """Quote a value so a shell sees it as one plain word."""
+    return shlex.quote(str(value))
+
+
+def isSafeHost(host):
+    """A host name or address that is safe in a command line (never starts with '-')."""
+    return re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9._:-]{0,252}', str(host)) is not None
+
+
+def sshArgs(host, remoteCommand, options=('-q', '-o', 'StrictHostKeyChecking no'), compress=True):
+    """
+    Argument list that runs remoteCommand on host over ssh. It is run WITHOUT a local shell (see runArgs);
+    the remote shell receives remoteCommand as one string, so quote the values inside it with shq().
+    """
+    if not isSafeHost(host):
+        raise ValueError('Invalid host name or address')
+    return ['ssh'] + list(options) + [str(pareOSUser) + '@' + str(host)] + (['-C'] if compress else []) + [remoteCommand]
+
+
+def cmdText(argv):
+    """An argument list as text for logs (the value after -a, the Redis password, is hidden)."""
+    words = [str(a) for a in argv]
+    for i, word in enumerate(words[:-1]):
+        if word == '-a':
+            words[i + 1] = '***'
+    return ' '.join(shq(w) for w in words)
+
+
+def runArgs(argv, cwd=None, timeout=None):
+    """
+    Like subprocess.getstatusoutput(), but for an argument list: the program is started directly and no
+    local shell parses anything, so a value in the list can never become a command. Returns (status, output).
+    """
+    try:
+        done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True, timeout=timeout)
+    except OSError as e:
+        print(f'runArgs: could not start {argv[0] if argv else ""}: {e}', file=sys.stderr, flush=True)   # detail: server log only
+        return 127, 'could not start the program'
+    except subprocess.TimeoutExpired:
+        return 124, 'command timed out'
+    output = done.stdout or ''
+    if output.endswith('\n'):
+        output = output[:-1]
+    return done.returncode, output
+
+
+def runArgsTty(argv, quiet=False):
+    """Like os.system() for an argument list: output goes to the terminal (nowhere if quiet). Returns the status."""
+    try:
+        return subprocess.call(argv, stdout=subprocess.DEVNULL if quiet else None)
+    except OSError:
+        return 127
+
+
+def redisCliArgs(nodeIP, portNumber, args, cluster_mode=False, with_timeout=False):
+    """redis-cli argument list for one Redis command (args is a list of words, e.g. ['CONFIG', 'GET', 'maxmemory'])."""
+    if redisPwdAuthentication:
+        exe = redisBinaryDir + 'src/redis-cli'
+    else:
+        exe = redisBinaryDir + '/src/redis-cli'
+    argv = (['timeout', '3'] if with_timeout else []) + [exe, '-h', str(nodeIP), '-p', str(portNumber)]
+    if cluster_mode:
+        argv.append('-c')
+    if redisPwdAuthentication:
+        argv += ['--no-auth-warning', '-a', str(redisPwd)]
+    return argv + [str(a) for a in args]
+
+
+def redisClusterArgs(*args):
+    """redis-cli --cluster <args> as an argument list (password added when authentication is on)."""
+    argv = [redisBinaryDir + 'src/redis-cli', '--cluster'] + [str(a) for a in args]
+    if redisPwdAuthentication == 'on':
+        argv += ['-a', str(redisPwd)]
+    return argv
+
+
+def installedRedisServer(version):
+    """
+    redis-server of an installed version on THIS server, or None. The path is taken from the directory listing,
+    so only a version that is really installed can ever be started - it is never built from the value itself.
+    """
+    wanted = 'redis-' + str(version)
+    try:
+        names = os.listdir(redisBinaryBase)
+    except OSError:
+        return None
+    for name in names:
+        if name == wanted and os.path.isfile(redisBinaryBase + name + '/src/redis-server'):
+            return redisBinaryBase + name + '/src/redis-server'
+    return None
+
+
+def localRedisProcess(processID, trailing_space=True):
+    """(status, lines of 'ps -ef' that belong to a redis-server with this process ID) - no shell pipeline."""
+    status, output = runArgs(['ps', '-ef'])
+    needle = str(processID) + (' ' if trailing_space else '')
+    lines = [l for l in output.splitlines() if 'redis-server' in l and needle in l and 'grep' not in l]
+    return status, '\n'.join(lines)
+
+
+def validPid(value):
+    """A process ID as printed by Redis: digits only."""
+    return re.fullmatch(r'[0-9]{1,10}', str(value)) is not None
 
 
 def _collect_missing_tools(command_list):
@@ -22,7 +130,7 @@ def _collect_missing_tools(command_list):
     """
     missing = []
     for cmd in command_list:
-        status, _ = subprocess.getstatusoutput(f'command -v {cmd}')
+        status, _ = subprocess.getstatusoutput('command -v ' + shq(cmd))
         if status != 0:
             missing.append(cmd)
     return missing
@@ -482,9 +590,10 @@ def serverPlatform(serverIP=None):
     if serverIP is None or is_local_server(serverIP):
         status, out = subprocess.getstatusoutput('uname -sm')
     else:
-        status, out = subprocess.getstatusoutput(
-            f'ssh -q -o BatchMode=yes -o ConnectTimeout=8 -o "StrictHostKeyChecking no" '
-            f'{pareOSUser}@{serverIP} "uname -sm"')
+        if not isSafeHost(serverIP):
+            return None
+        status, out = runArgs(
+            sshArgs(serverIP, 'uname -sm', ('-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '-o', 'StrictHostKeyChecking no'), compress=False))
     lines = [line.strip() for line in out.splitlines() if line.strip()]
     return lines[-1] if status == 0 and lines else None
 
@@ -579,20 +688,23 @@ def validIP(IPaddr):
 def is_ssh_available(serverIP):
     if serverIP == pareServerIp:
         return True  # No need for SSH control
+    if not isSafeHost(serverIP):
+        return False
     try:
         subprocess.run(
-            f"ssh -o PasswordAuthentication=no -o ConnectTimeout=2 {pareOSUser}@{serverIP} exit",
-            shell=True,
+            ['ssh', '-o', 'PasswordAuthentication=no', '-o', 'ConnectTimeout=2', f'{pareOSUser}@{serverIP}', 'exit'],
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         return True  # SSH connection succeeded
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, OSError):
         return False  # SSH connection failed
 
 
 def pingServer (nodeIP):
+    if not isSafeHost(nodeIP):
+        return False
     try:
         # Use subprocess to execute the ping command
         # -c 1 sets the count of ping packets to 1
@@ -666,18 +778,18 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
     redisCliCmd = ''
     cluster_flag = ' -c' if cluster_mode else ''
     if redisPwdAuthentication:
-        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
-        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' ' + redisCmd
     return redisCliCmd
 
 
 def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
     redisCliCmd = ''
     if redisPwdAuthentication:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' ' + redisCmd
     return redisCliCmd
 
 
@@ -704,11 +816,9 @@ def isNodeHasSlave(nodeIP, nodeNumber, portNumber):
 def clusterCheck(contactNode):
     myNodeIP = pareNodes[contactNode - 1][0][0]
     myNodePORT = pareNodes[contactNode - 1][1][0]
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster check ' + myNodeIP + ':' + myNodePORT + ''
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+    clusterArgs = redisClusterArgs('check', myNodeIP + ':' + myNodePORT)
     retVal = 'Unknown'
-    checkStatus, checkResponse = subprocess.getstatusoutput(clusterString)
+    checkStatus, checkResponse = runArgs(clusterArgs)
     if checkResponse.find('[ERR]') != -1:
         return False
     else:
@@ -718,11 +828,9 @@ def clusterCheck(contactNode):
 def clusterFix(contactNode):
     myNodeIP = pareNodes[contactNode - 1][0][0]
     myNodePORT = pareNodes[contactNode - 1][1][0]
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster fix ' + myNodeIP + ':' + myNodePORT
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+    clusterArgs = redisClusterArgs('fix', myNodeIP + ':' + myNodePORT)
     retVal = 'Unknown'
-    fixStatus, fixResponse = subprocess.getstatusoutput(clusterString)
+    fixStatus, fixResponse = runArgs(clusterArgs)
     if fixResponse.find('[OK]') != -1:
         return True
     else:
@@ -731,13 +839,13 @@ def clusterFix(contactNode):
 
 def showRedisLogFile(nodeIP, nodeNum, portNumber, myLineNum):
     if is_local_server(nodeIP):
-        returnCmd, cmdResponse = subprocess.getstatusoutput(
-            'tail -' + myLineNum + ' ' + redisLogDir + 'redisN' + nodeNum + '_P' + portNumber + '.log')
+        returnCmd, cmdResponse = runArgs(
+            ['tail', '-' + str(myLineNum), redisLogDir + 'redisN' + nodeNum + '_P' + portNumber + '.log'])
         print(bcolors.OKGREEN + cmdResponse + bcolors.ENDC)
         input(bcolors.BOLD + '\n----------------------\nPress Enter to Return Paredicman Menu' + bcolors.ENDC)
     else:
-        returnCmd, cmdResponse = subprocess.getstatusoutput(
-            'ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + nodeIP + ' -C  "tail -' + myLineNum + ' ' + redisLogDir + 'redisN' + nodeNum + '_P' + portNumber + '.log"')
+        returnCmd, cmdResponse = runArgs(
+            sshArgs(nodeIP, 'tail -' + shq(myLineNum) + ' ' + shq(redisLogDir + 'redisN' + nodeNum + '_P' + portNumber + '.log')))
         print(bcolors.OKGREEN + cmdResponse + bcolors.ENDC)
         input(bcolors.BOLD + '\n----------------------\nPress Enter to Return Paredicman Menu' + bcolors.ENDC)
 
@@ -800,11 +908,7 @@ def clusterSlotBalanceMapper(balanceStrategy, maxSlotBarier):
         # print (str(float(FloatBalanceSlotNumberInt)))
         # sleep(3)
         if maxSlotBarier == 4001:
-            clusterString = redisBinaryDir + 'src/redis-cli --cluster rebalance ' + pareNodes[contactNode - 1][0][
-                0] + ':' + pareNodes[contactNode - 1][1][0]
-            if redisPwdAuthentication == 'on':
-                clusterString += ' -a ' + redisPwd + ' '
-            os.system(clusterString)
+            runArgsTty(redisClusterArgs('rebalance', pareNodes[contactNode - 1][0][0] + ':' + pareNodes[contactNode - 1][1][0]))
         else:
 
             if FloatBalanceSlotNumber == float(FloatBalanceSlotNumberInt):
@@ -980,13 +1084,9 @@ def clusterSlotBalanceMapper(balanceStrategy, maxSlotBarier):
 def reshardClusterSilent(contactNode, fromNodeID, toNodeID, slotNumber):
     myNodeIP = pareNodes[contactNode - 1][0][0]
     myNodePORT = pareNodes[contactNode - 1][1][0]
-    clusterString = (redisBinaryDir + 'src/redis-cli --cluster reshard ' + myNodeIP + ':'
-                     + myNodePORT + ' --cluster-from ' + fromNodeID + ' --cluster-to ' + toNodeID
-                     + ' --cluster-slots ' + slotNumber + ' --cluster-yes')
-    # returnCmd=os.system(clusterString)
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
-    returnCmd, cmdResponse = subprocess.getstatusoutput(clusterString)
+    clusterArgs = redisClusterArgs('reshard', myNodeIP + ':' + myNodePORT, '--cluster-from', fromNodeID,
+                                   '--cluster-to', toNodeID, '--cluster-slots', slotNumber, '--cluster-yes')
+    returnCmd, cmdResponse = runArgs(clusterArgs)
     if returnCmd == 0:
         return True
     else:
@@ -996,10 +1096,9 @@ def reshardClusterSilent(contactNode, fromNodeID, toNodeID, slotNumber):
 def reshardCluster(contactNode, fromNodeID, toNodeID, slotNumber):
     myNodeIP = pareNodes[contactNode - 1][0][0]
     myNodePORT = pareNodes[contactNode - 1][1][0]
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster reshard ' + myNodeIP + ':' + myNodePORT + ' --cluster-from ' + fromNodeID + ' --cluster-to ' + toNodeID + ' --cluster-slots ' + slotNumber + ' --cluster-yes'
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
-    returnCmd = os.system(clusterString)
+    clusterArgs = redisClusterArgs('reshard', myNodeIP + ':' + myNodePORT, '--cluster-from', fromNodeID,
+                                   '--cluster-to', toNodeID, '--cluster-slots', slotNumber, '--cluster-yes')
+    returnCmd = runArgsTty(clusterArgs)
     if returnCmd == 0:
         return True
     else:
@@ -1301,10 +1400,7 @@ def clusterInfo(nodeIP, portNumber):
     print('\n------- Cluster Nodes -------\n')
     os.system(redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES |  grep master'))
     print('\nCluster Slots Check\n------------------------------------------ ')
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster check ' + nodeIP + ':' + portNumber
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
-    clStatus, clResponse = subprocess.getstatusoutput(clusterString)
+    clStatus, clResponse = runArgs(redisClusterArgs('check', nodeIP + ':' + portNumber))
     print(bcolors.BOLD + clResponse[:clResponse.find('>>>')] + bcolors.ENDC)
     input(bcolors.BOLD + '\n----------------------\nPress Enter to Return Paredicmon Menu' + bcolors.ENDC)
 
@@ -1314,10 +1410,7 @@ def slotInfo(nodeIP, portNumber):
     os.system(redisConnectCmd(nodeIP, portNumber, ' CLUSTER SLOTS'))
     os.system(redisConnectCmd(nodeIP, portNumber, ' CLUSTER NODES |  grep master'))
     print('\nCluster Slots Check\n------------------------------------------ ')
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster check ' + nodeIP + ':' + portNumber
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
-    clStatus, clResponse = subprocess.getstatusoutput(clusterString)
+    clStatus, clResponse = runArgs(redisClusterArgs('check', nodeIP + ':' + portNumber))
     print(bcolors.BOLD + clResponse[:clResponse.find('>>>')] + bcolors.ENDC)
     input(bcolors.BOLD + '\n----------------------\nPress Enter to Return Paredicmon Menu' + bcolors.ENDC)
 
@@ -1367,11 +1460,11 @@ def serverInfo(serverIP):
     else:
         print('\n------- Server Informations (' + serverIP + ') ------\n')
         print('\n------- CPU Cores -------------------------------\n')
-        os.system('ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + serverIP + ' -C  "numactl --hardware"')
+        runArgsTty(sshArgs(serverIP, 'numactl --hardware'))
         print('\n------- Memory Usage-----------------------------\n')
-        os.system('ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + serverIP + ' -C  "free -g"')
+        runArgsTty(sshArgs(serverIP, 'free -g'))
         print('\n------- Disk Usage-------------------------------\n')
-        os.system('ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + serverIP + ' -C  "df -h"')
+        runArgsTty(sshArgs(serverIP, 'df -h'))
         print('\n------- Redis  Nodes ----------------------------\n')
 
     masterNodeList = ''
@@ -1413,18 +1506,18 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
     redisCliCmd = ''
     cluster_flag = ' -c' if cluster_mode else ''
     if redisPwdAuthentication:
-        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
-        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' ' + redisCmd
     return redisCliCmd
 
 
 def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
     redisCliCmd = ''
     if redisPwdAuthentication:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + shlex.quote(str(redisPwd)) + ' ' + redisCmd
     else:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' ' + redisCmd
     return redisCliCmd
 
 
@@ -1597,25 +1690,25 @@ def migrateDataFrom(toIP, toPort, fromIP, fromPORT, fromPWD):
             if pareNode[4]:
                 # print ('Redis configuration will change  will rewrite on Node Number :'+str(nodeNumber)+'  Node IP
                 # :'+nodeIP+'  Node Port :'+portNumber )
-                os.system(redisConnectCmd(nodeIP, portNumber, ' CONFIG SET requirepass "" '))
+                runArgsTty(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'SET', 'requirepass', '']))
     if fromPWD == '':
         os.system('date')
         logWrite(pareLogFile, bcolors.BOLD + "\nData importing is starting... Please wait !!!" + bcolors.ENDC)
-        os.system(
-            './redis-' + redisVersion + '/src/redis-cli --cluster import ' + toIP + ':' + toPort + ' --cluster-from ' + fromIP + ':' + fromPORT + ' --cluster-copy > /dev/null')
+        runArgsTty(['./redis-' + redisVersion + '/src/redis-cli', '--cluster', 'import', toIP + ':' + toPort,
+                    '--cluster-from', fromIP + ':' + fromPORT, '--cluster-copy'], quiet=True)
         os.system('date')
         logWrite(pareLogFile, bcolors.BOLD + "\nData importing ended. " + bcolors.ENDC)
     else:
-        os.system(
-            './redis-' + redisVersion + '/src/redis-cli -h ' + fromIP + ' -p ' + fromPORT + ' --no-auth-warning -a ' + fromPWD + ' Config set requirepass ""')
+        runArgsTty(['./redis-' + redisVersion + '/src/redis-cli', '-h', fromIP, '-p', fromPORT, '--no-auth-warning', '-a', fromPWD,
+                    'Config', 'set', 'requirepass', ''])
         os.system('date')
         logWrite(pareLogFile, bcolors.BOLD + "\nData importing is starting... Please wait !!!" + bcolors.ENDC)
-        os.system(
-            './redis-' + redisVersion + '/src/redis-cli --cluster import ' + toIP + ':' + toPort + ' --cluster-from ' + fromIP + ':' + fromPORT + ' --cluster-copy > /dev/null')
+        runArgsTty(['./redis-' + redisVersion + '/src/redis-cli', '--cluster', 'import', toIP + ':' + toPort,
+                    '--cluster-from', fromIP + ':' + fromPORT, '--cluster-copy'], quiet=True)
         os.system('date')
         logWrite(pareLogFile, bcolors.BOLD + "\nData importing ended. " + bcolors.ENDC)
-        os.system(
-            './redis-' + redisVersion + '/src/redis-cli -h ' + fromIP + ' -p ' + fromPORT + ' Config set requirepass "' + fromPWD + '"')
+        runArgsTty(['./redis-' + redisVersion + '/src/redis-cli', '-h', fromIP, '-p', fromPORT,
+                    'Config', 'set', 'requirepass', fromPWD])
     if redisPwdAuthentication == 'on':
         nodeNumber = 0
         for pareNode in pareNodes:
@@ -1625,7 +1718,7 @@ def migrateDataFrom(toIP, toPort, fromIP, fromPORT, fromPWD):
             if pareNode[4]:
                 # print ('Redis configuration will change  will rewrite on Node Number :'+str(nodeNumber)+'  Node IP
                 # :'+nodeIP+'  Node Port :'+portNumber )
-                os.system(redisConnectCmd(nodeIP, portNumber, ' CONFIG SET requirepass ' + redisPwd))
+                runArgsTty(redisCliArgs(nodeIP, portNumber, ['CONFIG', 'SET', 'requirepass', redisPwd]))
 
 
 												   
@@ -1638,15 +1731,13 @@ def migrateDataFrom(toIP, toPort, fromIP, fromPORT, fromPWD):
 
 
 def makeRedisCluster(nodesString, redisReplicationNumber):
-    clusterString = ''
+    nodeAddresses = str(nodesString).split()
     if redisReplicationNumber == '0':
-        clusterString = redisBinaryDir + 'src/redis-cli --cluster create ' + nodesString
+        clusterArgs = redisClusterArgs('create', *nodeAddresses)
     else:
-        clusterString = redisBinaryDir + 'src/redis-cli --cluster create ' + nodesString + ' --cluster-replicas ' + redisReplicationNumber
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
-    logWrite(pareLogFile, bcolors.BOLD + ':: Cluster create string : ' + clusterString + bcolors.ENDC)
-    os.system(clusterString)
+        clusterArgs = redisClusterArgs('create', *nodeAddresses, '--cluster-replicas', redisReplicationNumber)
+    logWrite(pareLogFile, bcolors.BOLD + ':: Cluster create string : ' + cmdText(clusterArgs) + bcolors.ENDC)
+    runArgsTty(clusterArgs)
 
 
 def delPareNode(delNodeID):
@@ -1707,16 +1798,14 @@ def delPareNode(delNodeID):
             queryRespondList = queryRespond.split(' ')
             nodeId = queryRespondList[0]
 
-            clusterString = redisBinaryDir + 'src/redis-cli --cluster del-node ' + contactNodeIP + ':' + contactNodePort + ' ' + nodeId + ' '
-            if redisPwdAuthentication == 'on':
-                clusterString += ' -a ' + redisPwd + ' '
+            clusterArgs = redisClusterArgs('del-node', contactNodeIP + ':' + contactNodePort, nodeId)
 
             logWrite(pareLogFile,
                      bcolors.BOLD + 'Deleting node ' + serverIP + ':' + serverPORT + ' (ID: ' + nodeId + ') from cluster using contact node ' +
                      contactNodeIP + ':' + contactNodePort + bcolors.ENDC)
-            logWrite(pareLogFile, bcolors.BOLD + 'Command: ' + clusterString + bcolors.ENDC)
+            logWrite(pareLogFile, bcolors.BOLD + 'Command: ' + cmdText(clusterArgs) + bcolors.ENDC)
 
-            procStatus, procResult = subprocess.getstatusoutput(clusterString)
+            procStatus, procResult = runArgs(clusterArgs)
             if procResult.find('[ERR]') == -1:
                 logWrite(pareLogFile, queryRespond)
                 logWrite(pareLogFile,
@@ -1735,8 +1824,9 @@ def delPareNode(delNodeID):
 
             # Special case: Try to get the node ID from a contact node instead
             # This helps when the node is unreachable but still in the cluster config
-            altLookupCmd = redisConnectCmd(contactNodeIP, contactNodePort, f' cluster nodes | grep "{serverIP}:{serverPORT}"')
-            lookupStatus, lookupResult = subprocess.getstatusoutput(altLookupCmd)
+            lookupStatus, lookupResult = runArgs(redisCliArgs(contactNodeIP, contactNodePort, ['cluster', 'nodes']))
+            wanted = str(serverIP) + ':' + str(serverPORT)
+            lookupResult = '\n'.join(l for l in lookupResult.splitlines() if wanted in l)
 
             if lookupStatus == 0 and lookupResult.strip():
                 # We found the node info - extract the ID
@@ -1746,13 +1836,11 @@ def delPareNode(delNodeID):
                     logWrite(pareLogFile,
                          bcolors.WARNING + f'Node {serverIP}:{serverPORT} is unreachable but found in cluster config. Using node ID: {nodeId}' + bcolors.ENDC)
 
-                    clusterString = redisBinaryDir + 'src/redis-cli --cluster del-node ' + contactNodeIP + ':' + contactNodePort + ' ' + nodeId + ' '
-                    if redisPwdAuthentication == 'on':
-                        clusterString += ' -a ' + redisPwd + ' '
+                    clusterArgs = redisClusterArgs('del-node', contactNodeIP + ':' + contactNodePort, nodeId)
 
-                    logWrite(pareLogFile, bcolors.BOLD + 'Command: ' + clusterString + bcolors.ENDC)
+                    logWrite(pareLogFile, bcolors.BOLD + 'Command: ' + cmdText(clusterArgs) + bcolors.ENDC)
 
-                    procStatus, procResult = subprocess.getstatusoutput(clusterString)
+                    procStatus, procResult = runArgs(clusterArgs)
                     if procResult.find('[ERR]') == -1:
                         logWrite(pareLogFile,
                                  bcolors.OKGREEN + 'Node ' + serverIP + ':' + serverPORT + ' was successfully deleted from the cluster' + bcolors.ENDC)
@@ -1784,13 +1872,11 @@ def addMasterNode(serverIP, serverPORT):
                 targetPORT = pareNode[1][0]
                 break
         nodeNumber += 1
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster add-node ' + serverIP + ':' + serverPORT + ' ' + targetIP + ':' + targetPORT
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+    clusterArgs = redisClusterArgs('add-node', serverIP + ':' + serverPORT, targetIP + ':' + targetPORT)
     if pingredisNode(serverIP, serverPORT):
         logWrite(pareLogFile,
-                 bcolors.BOLD + 'Adding new master node to redis cluster : ' + clusterString + bcolors.ENDC)
-        if os.system(clusterString) == 0:
+                 bcolors.BOLD + 'Adding new master node to redis cluster : ' + cmdText(clusterArgs) + bcolors.ENDC)
+        if runArgsTty(clusterArgs) == 0:
             return True
             logWrite(pareLogFile,
                      bcolors.OKGREEN + 'New Node was added. OK :)!!!: Node IP:' + serverIP + ' PORT:' + serverPORT + bcolors.ENDC)
@@ -1830,8 +1916,8 @@ def addSpecificSlaveNode(serverIP, serverPORT, cMasterID):
         nodeNumber += 1
 
     # Verify the master ID exists in the cluster
-    verifyCmd = redisConnectCmd(targetIP, targetPORT, ' CLUSTER NODES | grep ' + cMasterID)
-    verifyStatus, verifyOutput = subprocess.getstatusoutput(verifyCmd)
+    verifyStatus, verifyOutput = runArgs(redisCliArgs(targetIP, targetPORT, ['CLUSTER', 'NODES']))
+    verifyOutput = '\n'.join(l for l in verifyOutput.splitlines() if cMasterID in l)
 
     if verifyStatus != 0 or not verifyOutput or len(verifyOutput.strip()) == 0:
         logWrite(pareLogFile, bcolors.FAIL + 'Master node ID ' + cMasterID + ' not found in the cluster' + bcolors.ENDC)
@@ -1843,14 +1929,13 @@ def addSpecificSlaveNode(serverIP, serverPORT, cMasterID):
         return False
 
     # Build the cluster command
-    clusterString = redisBinaryDir + 'src/redis-cli --cluster add-node ' + serverIP + ':' + serverPORT + ' ' + targetIP + ':' + targetPORT + ' --cluster-slave --cluster-master-id ' + cMasterID
-    if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+    clusterArgs = redisClusterArgs('add-node', serverIP + ':' + serverPORT, targetIP + ':' + targetPORT,
+                                   '--cluster-slave', '--cluster-master-id', cMasterID)
 
     # Execute the command only if the node is pingable
     if pingredisNode(serverIP, serverPORT):
-        logWrite(pareLogFile, bcolors.BOLD + 'Adding new slave node to redis cluster : ' + clusterString + bcolors.ENDC)
-        cmdStatus, cmdOutput = subprocess.getstatusoutput(clusterString)
+        logWrite(pareLogFile, bcolors.BOLD + 'Adding new slave node to redis cluster : ' + cmdText(clusterArgs) + bcolors.ENDC)
+        cmdStatus, cmdOutput = runArgs(clusterArgs)
 
         if cmdStatus == 0:
             logWrite(pareLogFile, bcolors.OKGREEN + 'Successfully added slave node to master ' + cMasterID + bcolors.ENDC)
@@ -1891,16 +1976,23 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
 
     # Build the correct Redis binary path
     redis_binary_path = redisBinaryBase + 'redis-' + redis_version + '/src/redis-server'
+    startDir = redisDataDir if (is_local_server(nodeIP) and os.path.isdir(redisDataDir)) else None   # the old 'cd <data dir>;'
+    local_binary = installedRedisServer(redis_version) if is_local_server(nodeIP) else None
 
     if pingredisNode(nodeIP, portNumber):
         logWrite(pareLogFile,
                  bcolors.WARNING + ':: ' + nodeIP + ' :: WARNING !!! redis node  ' + nodeNumber + ' has been  already started. The process was canceled.' + bcolors.ENDC)
     else:
         if is_local_server(nodeIP):
-            if dedicateCore:
-                start_cmd = 'cd ' + redisDataDir + ';numactl --physcpubind=' + dedicateCpuCores + ' --localalloc ' + redis_binary_path + ' ' + redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf'
-                print(start_cmd)  # Print the command for debugging
-                startResult, startOutput = subprocess.getstatusoutput(start_cmd)
+            if local_binary is None:
+                startResult, startOutput = 127, 'redis-server ' + str(redis_version) + ' is not installed on this server'
+                logWrite(pareLogFile,
+                    bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR starting redis node ' + nodeNumber + ': ' + startOutput + bcolors.ENDC)
+                print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
+            elif dedicateCore:
+                confFile = redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf'
+                print(cmdText(['numactl', '--physcpubind=' + dedicateCpuCores, '--localalloc', local_binary, confFile]))  # Print the command for debugging
+                startResult, startOutput = runArgs(['numactl', '--physcpubind=' + dedicateCpuCores, '--localalloc', local_binary, confFile], cwd=startDir)
 
                 # Log both success and error output
                 if startResult != 0:
@@ -1908,9 +2000,9 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                         bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR starting redis node ' + nodeNumber + ': ' + startOutput + bcolors.ENDC)
                     print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
             else:
-                start_cmd = 'cd ' + redisDataDir + ';' + redis_binary_path + ' ' + redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf'
-                print(start_cmd)  # Print the command for debugging
-                startResult, startOutput = subprocess.getstatusoutput(start_cmd)
+                start_cmd = ['env', local_binary, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']   # env just execs it
+                print(cmdText(start_cmd))  # Print the command for debugging
+                startResult, startOutput = runArgs(start_cmd, cwd=startDir)
 
                 # Log both success and error output
                 if startResult != 0:
@@ -1919,9 +2011,9 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                     print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
         else:
             if dedicateCore:
-                start_cmd = 'ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + nodeIP + ' -C  "cd ' + redisDataDir + ';numactl --physcpubind=' + dedicateCpuCores + ' --localalloc ' + redis_binary_path + ' ' + redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf"'
-                print(start_cmd)  # Print the command for debugging
-                startResult, startOutput = subprocess.getstatusoutput(start_cmd)
+                start_cmd = sshArgs(nodeIP, 'cd ' + shq(redisDataDir) + ';numactl --physcpubind=' + shq(dedicateCpuCores) + ' --localalloc ' + shq(redis_binary_path) + ' ' + shq(redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf'))
+                print(cmdText(start_cmd))  # Print the command for debugging
+                startResult, startOutput = runArgs(start_cmd, cwd=startDir)
 
                 # Log both success and error output
                 if startResult != 0:
@@ -1929,9 +2021,9 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                         bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR starting redis node ' + nodeNumber + ': ' + startOutput + bcolors.ENDC)
                     print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
             else:
-                start_cmd = 'ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + nodeIP + ' -C  "cd ' + redisDataDir + ';' + redis_binary_path + ' ' + redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf"'
-                print(start_cmd)  # Print the command for debugging
-                startResult, startOutput = subprocess.getstatusoutput(start_cmd)
+                start_cmd = sshArgs(nodeIP, 'cd ' + shq(redisDataDir) + ';' + shq(redis_binary_path) + ' ' + shq(redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf'))
+                print(cmdText(start_cmd))  # Print the command for debugging
+                startResult, startOutput = runArgs(start_cmd, cwd=startDir)
 
                 # Log both success and error output
                 if startResult != 0:
@@ -1972,10 +2064,10 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                                 bcolors.FAIL + 'ERROR: Redis server binary does not exist: ' + redis_binary_path + bcolors.ENDC)
 
                     # Try to get more info by running redis-server with the config directly
-                    check_cmd = redis_binary_path + ' ' + config_path + ' --test-conf'
+                    check_cmd = [local_binary or redis_binary_path, config_path, '--test-conf']
                     logWrite(pareLogFile,
-                            bcolors.BOLD + 'Running config check: ' + check_cmd + bcolors.ENDC)
-                    check_status, check_output = subprocess.getstatusoutput(check_cmd)
+                            bcolors.BOLD + 'Running config check: ' + cmdText(check_cmd) + bcolors.ENDC)
+                    check_status, check_output = runArgs(check_cmd)
                     logWrite(pareLogFile,
                             bcolors.BOLD + 'Config check result: ' + check_output + bcolors.ENDC)
             except Exception as e:
@@ -2086,12 +2178,13 @@ def killNode(nodeIP, nodeNumber, portNumber):
         redisConnectCmd(nodeIP, portNumber, ' info server | grep process_id:'))
     prCursor = processResponse.find('process_id:')
     processID = processResponse[prCursor + 11:].strip()  # Extract process ID
+    if not validPid(processID):
+        processID = 'NULL'    # never hand anything but a number to kill
     if is_local_server(nodeIP) and processID != 'NULL' and killNode == 'YES':
-        killResult = os.system('kill ' + processID + ' ')
+        killResult = runArgsTty(['kill', processID])
         turnWhile = True
         while turnWhile:
-            killResult, killOutput = subprocess.getstatusoutput(
-                'ps -ef | grep redis-server | grep "' + processID + ' " | grep -v "grep"')
+            killResult, killOutput = localRedisProcess(processID)
             if killOutput.find(processID) > -1:
                 print(bcolors.WARNING + '!!! Redis Node Stopping process continue... !!! Please wait. ' + bcolors.ENDC)
                 sleep(5)
@@ -2101,12 +2194,11 @@ def killNode(nodeIP, nodeNumber, portNumber):
 
         sleep(2)
     elif not is_local_server(nodeIP) and processID != 'NULL' and killNode == 'YES':
-        killResult = os.system(
-            'ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + nodeIP + ' -C  "kill  ' + processID + '"')
+        killResult = runArgsTty(sshArgs(nodeIP, 'kill  ' + shq(processID)))
         turnWhile = True
         while turnWhile:
-            killResult, killOutput = subprocess.getstatusoutput(
-                'ssh -q -o "StrictHostKeyChecking no"  ' + pareOSUser + '@' + nodeIP + ' -C  "ps -ef | grep redis-server"  | grep ' + processID + ' | grep -v "grep"')
+            killResult, killOutput = runArgs(
+                sshArgs(nodeIP, 'ps -ef | grep redis-server | grep ' + shq(processID) + ' | grep -v "grep"'))
             if killOutput.find(processID) > -1:
                 print(bcolors.WARNING + '!!! Redis Node Stopping process continue... !!! Please wait. ' + bcolors.ENDC)
                 sleep(5)
@@ -2145,17 +2237,19 @@ def kill_node_non_interactive(nodeIP, nodeNumber, portNumber):
     if processStatus == 0 and 'process_id:' in processResponse:
         prCursor = processResponse.find('process_id:')
         processID = processResponse[prCursor + 11:].strip()  # Extract process ID
+        if not validPid(processID):
+            logWrite(pareLogFile, bcolors.FAIL + f'Cannot stop {nodeIP}:{portNumber}: unexpected process ID' + bcolors.ENDC)
+            return
 
         logWrite(pareLogFile, f'Stopping Redis node {nodeIP}:{portNumber} (process ID: {processID})')
 
         if is_local_server(nodeIP):
             # Local node
-            killResult = os.system(f'kill {processID}')
+            killResult = runArgsTty(['kill', processID])
             wait_for_process_end(processID)
         else:
             # Remote node
-            killResult = os.system(
-                f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{nodeIP} -C "kill {processID}"')
+            killResult = runArgsTty(sshArgs(nodeIP, 'kill ' + shq(processID)))
             wait_for_remote_process_end(nodeIP, processID)
 
         logWrite(pareLogFile, bcolors.BOLD + '!!! Redis Node Stopped !!! ' + bcolors.ENDC)
@@ -2164,8 +2258,7 @@ def kill_node_non_interactive(nodeIP, nodeNumber, portNumber):
 def wait_for_process_end(processID, max_attempts=12):
     """Wait for a process to end, checking every 5 seconds"""
     for i in range(max_attempts):
-        killResult, killOutput = subprocess.getstatusoutput(
-            f'ps -ef | grep redis-server | grep "{processID} " | grep -v "grep"')
+        killResult, killOutput = localRedisProcess(processID)
 
         if killOutput.find(processID) == -1:
             return True  # Process has ended
@@ -2180,8 +2273,8 @@ def wait_for_process_end(processID, max_attempts=12):
 def wait_for_remote_process_end(nodeIP, processID, max_attempts=12):
     """Wait for a process to end on a remote server, checking every 5 seconds"""
     for i in range(max_attempts):
-        killResult, killOutput = subprocess.getstatusoutput(
-            f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{nodeIP} -C "ps -ef | grep redis-server | grep {processID} | grep -v grep"')
+        killResult, killOutput = runArgs(
+            sshArgs(nodeIP, 'ps -ef | grep redis-server | grep ' + shq(processID) + ' | grep -v grep'))
 
         if not killOutput.strip():
             return True  # Process has ended
@@ -2236,6 +2329,8 @@ def findRedisTarball(name):
     directory (tarballs that were placed there by hand keep working). `name` may also be a path.
     """
     base = os.path.basename(str(name))
+    if not re.fullmatch(r'redis-[0-9][A-Za-z0-9._-]{0,48}\.tar\.gz', base):
+        return None    # only real Redis release file names are ever looked up
     for candidate in (os.path.join(redisTarballDir(), base), str(name), base):
         if candidate and os.path.isfile(candidate):
             return os.path.abspath(candidate)
@@ -2272,10 +2367,15 @@ def redisBuildArea():
 def _syncDir(src, dest, delete=False):
     """Copy the contents of directory src (trailing slash) into dest. rsync skips identical files."""
     if shutil.which('rsync'):
-        cmd = 'rsync -a ' + ('--delete ' if delete else '') + shlex.quote(src) + ' ' + shlex.quote(dest)
+        cmd = ['rsync', '-a'] + (['--delete'] if delete else []) + [src, dest]
     else:
-        cmd = 'cp -pR ' + shlex.quote(src.rstrip('/') + '/.') + ' ' + shlex.quote(dest)
-    return subprocess.getstatusoutput(cmd)
+        cmd = ['cp', '-pR', src.rstrip('/') + '/.', dest]
+    return runArgs(cmd)
+
+
+def _validRedisVersion(version):
+    """A Redis version string safe to use in file names and shell commands (e.g. 8.0.2 or 8.0-rc1)."""
+    return isinstance(version, str) and re.fullmatch(r'[0-9][A-Za-z0-9._-]{0,30}', version) is not None
 
 
 def buildAndPublishRedis(tarPath, version, withModules=None, afterBuild=None):
@@ -2287,18 +2387,18 @@ def buildAndPublishRedis(tarPath, version, withModules=None, afterBuild=None):
     Returns {'ok': bool, 'step': 'extract'|'compile'|'test'|'copy'|'done', 'message': str,
              'output': str, 'target': str}
     """
+    if not _validRedisVersion(version):
+        return {'ok': False, 'step': 'extract', 'message': 'Invalid Redis version', 'output': '', 'target': ''}
     target = redisBuiltTree(version)
     with redisBuildArea() as stage:
-        extractStatus, extractOutput = subprocess.getstatusoutput(
-            'tar -xzf ' + shlex.quote(tarPath) + ' -C ' + shlex.quote(stage))
+        extractStatus, extractOutput = runArgs(['tar', '-xzf', tarPath, '-C', stage])
         tree = os.path.join(stage, 'redis-' + version)
         if extractStatus != 0 or not os.path.isdir(tree):
             reason = extractOutput if extractStatus != 0 else f'the package does not contain a redis-{version} folder'
             return {'ok': False, 'step': 'extract', 'message': f'Failed to extract {os.path.basename(tarPath)}: {reason}',
                     'output': extractOutput, 'target': target}
 
-        buildStatus, buildOutput = subprocess.getstatusoutput(
-            'cd ' + shlex.quote(tree) + ' && ' + redisMakeCommand(withModules))
+        buildStatus, buildOutput = runArgs(['sh', '-c', redisMakeCommand(withModules)], cwd=tree)
         if buildStatus != 0 or not redisBuildSucceeded(buildOutput, withModules):
             return {'ok': False, 'step': 'compile', 'message': 'Compilation failed',
                     'output': buildOutput, 'target': target}
@@ -2344,8 +2444,7 @@ def _copyBuiltTree(myServerIP, myRedisVersion, destDir):
         logWrite(pareLogFile,
                  bcolors.FAIL + ' !!! A problem occurred while creating remote binary directory !!!' + bcolors.ENDC)
         return False
-    cmdStatus, cmdResponse = subprocess.getstatusoutput(
-        f'rsync -aqz {shlex.quote(source)} {pareOSUser}@{myServerIP}:{destDir}')
+    cmdStatus, cmdResponse = runArgs(['rsync', '-aqz', source, f'{pareOSUser}@{myServerIP}:{destDir}'])
     if cmdStatus == 0:
         logWrite(pareLogFile,
                  bcolors.OKGREEN + f':: {myServerIP} :: OK -> redis binary was copied via rsync.' + bcolors.ENDC)
@@ -2408,7 +2507,7 @@ def compileRedis(redisTarFileName, redisCurrentVersion, withModules=None):
         if doMakeTest == 'yes':
             logWrite(pareLogFile,
                      bcolors.WARNING + 'please wait, the process (compile test - make test ) continue...' + bcolors.ENDC)
-            compileResponseTest = subprocess.getoutput('cd ' + shlex.quote(tree) + ' && make test')
+            compileResponseTest = runArgs(['make', 'test'], cwd=tree)[1]
             if compileResponseTest.find('All tests passed') != -1:
                 logWrite(pareLogFile, bcolors.OKGREEN + ' :: OK -> redis make test is successfull.' + bcolors.ENDC)
                 return True
@@ -2466,6 +2565,10 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion, withModu
             logWrite(pareLogFile, bcolors.FAIL + f' ::{serverIP}:: ' + modPrereq['message'] + bcolors.ENDC)
             return False
 
+    if not _validRedisVersion(redisCurrentVersion) or not re.fullmatch(r'[A-Za-z0-9.-]{1,253}', str(serverIP)):
+        logWrite(pareLogFile, bcolors.FAIL + ' !!! Invalid server address or Redis version, compile refused !!!' + bcolors.ENDC)
+        return False
+
     # Check if tar file exists locally (tarball directory first, then the working directory)
     tarPath = findRedisTarball(redisTarFileName)
     if not tarPath:
@@ -2484,8 +2587,7 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion, withModu
     logWrite(pareLogFile,
              bcolors.BOLD + f' ::{serverIP}:: Copying Redis tar file to remote server...' + bcolors.ENDC)
     
-    scpStatus, scpOutput = subprocess.getstatusoutput(
-        f'scp {shlex.quote(tarPath)} {pareOSUser}@{serverIP}:{redisBinaryBase}')
+    scpStatus, scpOutput = runArgs(['scp', tarPath, f'{pareOSUser}@{serverIP}:{redisBinaryBase}'])
     
     if scpStatus != 0:
         logWrite(pareLogFile,
@@ -2499,15 +2601,14 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion, withModu
     logWrite(pareLogFile,
              bcolors.BOLD + f' ::{serverIP}:: Extracting and compiling Redis (this may take a few minutes)...' + bcolors.ENDC)
     
-    remote_compile_cmd = (
-        f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} -C "'
-        f'cd {redisBinaryBase} && '
-        f'tar -xvf {os.path.basename(tarPath)} && '
-        f'cd redis-{redisCurrentVersion} && '
-        + redisMakeCommand(withModules, remote=True) + '"'
-    )
+    remote_compile_cmd = sshArgs(
+        serverIP,
+        'cd ' + shq(redisBinaryBase) + ' && '
+        + 'tar -xvf ' + shq(os.path.basename(tarPath)) + ' && '
+        + 'cd ' + shq('redis-' + redisCurrentVersion) + ' && '
+        + redisMakeCommand(withModules))
 
-    compileStatus, compileOutput = subprocess.getstatusoutput(remote_compile_cmd)
+    compileStatus, compileOutput = runArgs(remote_compile_cmd)
 
     # Check for successful compilation (look for "make test" in output which indicates success)
     if redisBuildSucceeded(compileOutput, withModules):
@@ -2515,11 +2616,10 @@ def compileRedisRemote(serverIP, redisTarFileName, redisCurrentVersion, withModu
                  bcolors.OKGREEN + f' ::{serverIP}:: Redis compiled successfully on remote server.' + bcolors.ENDC)
         
         # Verify the binary exists
-        verify_cmd = (
-            f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} -C "'
-            f'test -x {redisBinaryBase}redis-{redisCurrentVersion}/src/redis-server && echo EXISTS"'
-        )
-        verifyStatus, verifyOutput = subprocess.getstatusoutput(verify_cmd)
+        verify_cmd = sshArgs(
+            serverIP,
+            'test -x ' + shq(redisBinaryBase + 'redis-' + redisCurrentVersion + '/src/redis-server') + ' && echo EXISTS')
+        verifyStatus, verifyOutput = runArgs(verify_cmd)
         
         if 'EXISTS' in verifyOutput:
             logWrite(pareLogFile,
@@ -2579,8 +2679,8 @@ def redisConfMaker(nodeIP, nodeNumber, portNumber, maxMemorySize):
                 return False
 
         # Now copy the file
-        copyStatus, copyOutput = subprocess.getstatusoutput(
-            'cp -f ' + pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf ' + targetDir)
+        copyStatus, copyOutput = runArgs(
+            ['cp', '-f', pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf', targetDir])
 
         if copyStatus == 0:
             # Verify file was actually copied
@@ -2598,8 +2698,8 @@ def redisConfMaker(nodeIP, nodeNumber, portNumber, maxMemorySize):
             return False
     else:
         # For remote nodes, first make sure the directory exists
-        mkdirStatus, mkdirOutput = subprocess.getstatusoutput(
-            'ssh -q -o "StrictHostKeyChecking no" ' + pareOSUser + '@' + nodeIP + ' -C "mkdir -p ' + targetDir + '"')
+        mkdirStatus, mkdirOutput = runArgs(
+            sshArgs(nodeIP, 'mkdir -p ' + shq(targetDir)))
 
         if mkdirStatus != 0:
             logWrite(pareLogFile,
@@ -2607,13 +2707,13 @@ def redisConfMaker(nodeIP, nodeNumber, portNumber, maxMemorySize):
             return False
 
         # Now copy the file
-        copyStatus, copyOutput = subprocess.getstatusoutput(
-            'scp ' + pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf ' + pareOSUser + '@' + nodeIP + ':' + targetDir)
+        copyStatus, copyOutput = runArgs(
+            ['scp', pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf', pareOSUser + '@' + nodeIP + ':' + targetDir])
 
         if copyStatus == 0:
             # Verify file was copied
-            verifyStatus, verifyOutput = subprocess.getstatusoutput(
-                'ssh -q -o "StrictHostKeyChecking no" ' + pareOSUser + '@' + nodeIP + ' -C "ls ' + targetDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf"')
+            verifyStatus, verifyOutput = runArgs(
+                sshArgs(nodeIP, 'ls ' + shq(targetDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf')))
 
             if verifyStatus == 0:
                 logWrite(pareLogFile,
@@ -2678,8 +2778,8 @@ def redisDirMaker(nodeIP, nodeNumber):
 def makeRemoteDir(dir_name, nodeIP):
     try:
         # Check if the directory exists remotely
-        isOK, checkOutput = subprocess.getstatusoutput(
-            'ssh -q -o "StrictHostKeyChecking no" ' + pareOSUser + '@' + nodeIP + ' -C "if [ -d \'' + dir_name + '\' ]; then echo yesThereIs; else echo noThereIsNot; fi"'
+        isOK, checkOutput = runArgs(
+            sshArgs(nodeIP, 'if [ -d ' + shq(dir_name) + ' ]; then echo yesThereIs; else echo noThereIsNot; fi')
         )
 
         # Check for connection issues
@@ -2695,8 +2795,8 @@ def makeRemoteDir(dir_name, nodeIP):
             return True
         else:
             # Directory doesn't exist, create it remotely
-            mkdirStatus, mkdirOutput = subprocess.getstatusoutput(
-                'ssh -q -o "StrictHostKeyChecking no" ' + pareOSUser + '@' + nodeIP + ' -C "mkdir -p \'' + dir_name + '\'"'
+            mkdirStatus, mkdirOutput = runArgs(
+                sshArgs(nodeIP, 'mkdir -p ' + shq(dir_name))
             )
 
             if mkdirStatus == 0:

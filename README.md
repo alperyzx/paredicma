@@ -34,6 +34,23 @@ webview: ./run.sh
 <img width="799" height="927" alt="image" src="https://github.com/user-attachments/assets/48357446-2c37-4bf2-990a-ffb993447c3a" />
 
 
+## Unreleased (next version)
+#### Release Note			: Security hardening of the web UI and of every command the app runs: request values are validated, commands run as argument lists (no local shell), output is escaped.
+
+#### Upgrade notes
+- **Manager > Command for all nodes:** the command is handed to redis-cli as arguments. `;`, `|` and `$(...)` are no longer run by a shell on the manager host, and `CONFIG GET *` now reaches Redis as a pattern.
+- **Errors:** an unexpected error shows only a reference ID on the page. The details (message and traceback) are in the server log under that ID.
+- **Local nodes** are started only from a Redis version that is installed on that server.
+- **Passwords** with special characters (`;` `$` `&` `|` ...) now work, and the Redis password is hidden in logged cluster commands.
+
+#### Cleanup (safe to delete)
+Earlier versions of *Maintenance > Restart slaves* (with a new Redis version) wrote a file that nothing reads, on every server that has a slave node:
+
+    <redisConfigDir><pareOSUser>_redisN<node number>_P<port>.conf
+    e.g. /data/redis/conf/redisuser_redisN1_P7001.conf
+
+It only contains `server-binary ...` lines. The real node configs are `<redisConfigDir>node<node number>/redisN<node number>_P<port>.conf` and were never changed by this step, so nothing was broken. Redis 8.x does not accept a `server-binary` line, so these files must never be used as a node config. List them with `ls <redisConfigDir>*_redisN*_P*.conf`, check them and delete them. This release no longer creates them.
+
 ## Version: 3.1             :
 ### Update Date             : 11.03.2026
 ### UpdatedBy               : Alper Yıldız 
