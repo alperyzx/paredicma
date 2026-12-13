@@ -4,9 +4,16 @@ Use this when the Redis nodes are **still running** but the Paredicma side is go
 
 It changes **files only**. It never restarts a node and never touches the data files.
 
+There are two situations, and two ways to use it:
+
+| Situation | What to run |
+|---|---|
+| **Some node config files are missing, but your Paredicma directory (`pareConfig.py`, `pareNodeList.py`) is fine** | One command: [`restore`](#case-1-some-node-configs-are-missing-restore) |
+| **The Paredicma directory is lost too** | Rebuild it from the running nodes, step by step: [the full recovery](#case-2-everything-is-lost-step-by-step) |
+
 - [Before you start](#before-you-start)
-- [The short version](#the-short-version)
-- [Step by step](#step-by-step)
+- [Case 1: some node configs are missing (`restore`)](#case-1-some-node-configs-are-missing-restore)
+- [Case 2: everything is lost (step by step)](#case-2-everything-is-lost-step-by-step)
 - [After `apply`](#after-apply)
 - [Renamed commands](#renamed-commands)
 - [Data files (RDB and AOF)](#data-files-rdb-and-aof)
@@ -20,16 +27,46 @@ It changes **files only**. It never restarts a node and never touches the data f
 | You need | Why |
 |---|---|
 | At least one **running node** and the **Redis password** | Everything is read from the live cluster. If every node is down and every config is lost, this tool cannot help (only the data files are left). |
-| `redis-cli` on the manager | Used for all queries. If it is not in `PATH`, pass `--redis-cli /path/to/redis-cli` (a global option, before the step name). |
+| `redis-cli` on the manager | Used for all queries. It is found by itself: in `PATH`, else in the `redisBinaryDir` of your `pareConfig.py`, else next to the Redis binary the nodes run. If none of those exists, pass `--redis-cli /path/to/redis-cli` (before or after the step name). |
 | Network access from the manager to every node's Redis port | The cluster is read over the normal Redis protocol. |
-| **Passwordless ssh** from the manager to every server, as the OS user that owns the Redis processes | Used by `check` and `apply` (the same user Paredicma uses, `pareOSUser`). A server that is the manager itself is handled locally. |
+| **Passwordless ssh** from the manager to every server, as the OS user that owns the Redis processes | Used by `check` and `apply`/`restore` (the same user Paredicma uses, `pareOSUser`, which is the default for `--ssh-user`). A server that is the manager itself is handled locally. |
 | The Redis password in `PARE_REDIS_PASSWORD` (or you are prompted) | The password is never a command-line argument, so it is not visible in the process list, and it is never written to `discovery.json`. |
 
-Run **every step from the same directory** (the working files go to `./recovery/`, change it with `--dir`). `plan` and `apply` additionally need the reviewed `pareConfig.py` and `pareNodeList.py` **next to `pare-recover.py`**, because they use Paredicma's own template to build the node configs.
+Run it **from the Paredicma directory**: the working files go to `./recovery/` (change it with `--dir`), and `restore`, `plan` and `apply` use the `pareConfig.py` and `pareNodeList.py` **next to `pare-recover.py`**, because they build the node configs with Paredicma's own template. When those files exist, the tool takes the ssh user, the node list and `redis-cli` from them, so you normally pass only the password.
 
 The nodes must follow the standard Paredicma layout: the config of node *N* is `<redisConfigDir>node<N>/redisN<N>_P<port>.conf`. A node that does not is reported and blocks `generate`; it is not guessed.
 
-## The short version
+## Case 1: some node configs are missing (`restore`)
+
+Your `pareConfig.py` and `pareNodeList.py` are intact, a few node config files were deleted or lost, and the nodes are running.
+
+```bash
+export PARE_REDIS_PASSWORD='...'
+./pare-recover.py restore
+```
+
+That is all. It reads the cluster through the nodes in your `pareNodeList.py`, compares what your files would write with what each node really runs, checks permissions on the servers, shows the result, asks once, and puts back only what is missing:
+
+```
+Found 6 nodes through 192.168.1.29:19101.
+Compared with the running nodes: all 6 configs match.
+  WARN  dir.pid  not writable: /var/run  (all 6 nodes)
+Server check: 6 of 6 nodes ready.
+Put the configs back on 6 nodes (files that are already correct are left alone)? [y/N] y
+  OK    #1 192.168.1.29:19101  already correct, left alone
+  OK    #2 192.168.1.29:19102  restored (config written, nodes.conf ready)
+  ...
+Done: 2 restored, 0 updated, 4 already correct, 0 failed. No node was restarted.
+```
+
+- **Nothing is changed unless everything matches.** If your files and a node disagree, `restore` shows the difference in plain words, with what to do, and stops. For example, `pareNodeList.py` says `50mb` but the node runs `60mb`: change `pareNodeList.py` to `60mb`, or run `CONFIG SET maxmemory 50mb` on the node, then run `restore` again. See [reading the plan](#5-plan-compare-your-files-with-the-live-nodes).
+- **Files that are already correct are left alone**: no rewrite, no backup copy. A file with different content is backed up as `<file>.bak.<timestamp>` before it is replaced. A missing `nodes.conf` is recreated; an existing one is not touched.
+- Running it again is harmless: the second run reports everything as already correct.
+- Useful options: `--yes` (no question), `--seed host:port` (instead of the nodes in `pareNodeList.py`), `--ssh-user`, `--manager-ip`, `--redis-cli`, `--rename CONFIG=<name>` (if `CONFIG` is renamed, see [Renamed commands](#renamed-commands)).
+
+If `restore` reports a problem with the layout or the cluster, or your Paredicma files are gone as well, use Case 2.
+
+## Case 2: everything is lost (step by step)
 
 ```bash
 export PARE_REDIS_PASSWORD='...'
@@ -38,14 +75,16 @@ export PARE_REDIS_PASSWORD='...'
 ./pare-recover.py renames                                           # 2. only if you use rename-command
 ./pare-recover.py generate --ssh-user redisuser                     # 3. write recovery/pareConfig.py and pareNodeList.py
 #    review both files, copy them next to pare-recover.py
-./pare-recover.py check --ssh-user redisuser                        # 4. permissions, directories, data files, disk
-./pare-recover.py plan                                              # 5. regenerated configs against the live nodes
-./pare-recover.py apply --ssh-user redisuser                        # 6. install the configs
+./pare-recover.py check                                             # 4. permissions, directories, data files, disk
+./pare-recover.py plan                                              # 5. generated files against the live nodes
+./pare-recover.py apply                                             # 6. install the configs
 ```
 
-Steps 1 to 5 are read-only on the cluster. Step 3 writes only into `recovery/`. Step 6 writes the node config files and `nodes.conf`.
+Do not paste the `# ...` comments into the shell: everything after `#` is ignored by the shell, including any option you put there.
 
-## Step by step
+Steps 1, 2, 4 and 5 are read-only on the cluster. Step 3 writes only into `recovery/`. Step 6 writes the node config files and `nodes.conf`. After step 3 the tool finds everything it needs in the copied files, so steps 4 to 6 need no further options.
+
+## Step by step (Case 2)
 
 ### 1. `discover`: read the cluster
 
@@ -98,10 +137,17 @@ Then copy the two files next to `pare-recover.py` (and into the Paredicma direct
 ### 4. `check`: permission and data-file pre-flight
 
 ```bash
-./pare-recover.py check --ssh-user redisuser [--manager-ip 10.0.0.9]
+./pare-recover.py check [-v]
 ```
 
-Read-only, over ssh. Each server is logged into **once** to test the connection, so a wrong ssh user or a down server is one failed login, not one per node. Per node:
+Read-only, over ssh. Each server is logged into **once** to test the connection, so a wrong ssh user or a down server is one failed login, not one per node. The output lists only what needs your attention, with the same message on several nodes shown once:
+
+```
+  WARN  dir.pid  not writable: /var/run  (all 6 nodes)
+Server check: 6 of 6 nodes ready.
+```
+
+`-v` lists every check of every node (ssh login, process owner, data, config, log, pid and socket directories, binary, existing config, RDB file, AOF directory and manifest, free disk space):
 
 ```
 10.0.0.1:7001
@@ -109,76 +155,64 @@ Read-only, over ssh. Each server is logged into **once** to test the connection,
   PASS  process        pid 17644 runs as the ssh user
   PASS  dir.data       /data/redisuser/projects/demo
   PASS  dir.conf       missing, will be created: /data/redisuser/projects/demo/conf/node1
-  PASS  dir.log        /data/redisuser/projects/demo/log
-  PASS  dir.pid        /var/run
-  PASS  dir.sock       /tmp
-  PASS  binary         /data/redisuser/.reBin/redis-8.4.8/src/redis-server
-  PASS  config         absent: .../conf/node1/redisN1_P7001.conf
-  PASS  data.rdb       .../dumpN1_P7001.rdb (190 bytes)
-  PASS  data.aof       .../appendonlydir
-  PASS  data.manifest  .../appendonlydir/appendonlyN1_P7001.aof.manifest
+  ...
   PASS  disk           free 30075504KB, data 56KB
-78 passed, 0 warnings, 0 failed. Ready for the next phase.
 ```
 
 | State | Meaning |
 |---|---|
-| `PASS` | Fine. |
-| `WARN` | Not fatal: for example the config already exists (it will be backed up), the RDB file was never saved, the pid or socket directory is not writable (Redis only logs that), or Redis itself reports a failed last save. |
-| `FAIL` | Fix it before `apply` (exit status 1): the ssh user is not the owner of the Redis process, a data or log directory is missing or read-only, the AOF directory or manifest is missing, the binary is not executable, or there is less free space than data. |
+| `PASS` | Fine (not shown in the short output). |
+| `WARN` | Not fatal: for example the RDB file was never saved, the pid or socket directory is not writable (Redis only logs that), or Redis itself reports a failed last save. |
+| `FAIL` | Fix it before going on (exit status 1): the ssh user is not the owner of the Redis process, a data or log directory is missing or read-only, the AOF directory or manifest is missing, the binary is not executable, or there is less free space than data. |
 
 `check` reads the current process ID from each node, so a restart since `discover` does not matter.
 
-### 5. `plan`: regenerated configs against the live nodes
+### 5. `plan`: compare your files with the live nodes
 
 ```bash
 ./pare-recover.py plan
 ```
 
-Builds each node's config with Paredicma's own template and compares it with what the node runs now. Nothing is written, and no ssh is needed.
+Builds each node's config from your `pareConfig.py` and `pareNodeList.py` with Paredicma's own template and compares it with what the node runs now. Nothing is written. When everything matches it says so in one line:
 
 ```
-#1 10.0.0.1:7001 matches the running node
-...
-Plan: every regenerated config matches its node.
+Compared with the running nodes: all 6 configs match.
 ```
 
-When something differs, `apply` refuses to run:
+When something differs, only the nodes that differ are listed, with what to do, and nothing is installed:
 
 ```
-#1 10.0.0.1:7001 DIFFERS from the running node:
-    appendfsync          regenerated: 'always'    live: 'everysec'
-    cluster-node-timeout regenerated: '15000'     live: '5000'
-    requirepass          regenerated: '(hidden)'  live: '(hidden)'
+#1 10.0.0.1:7001 does NOT match your pareConfig.py / pareNodeList.py:
+    maxmemory    your files: 50mb        the node runs: 60mb
+      -> if 60mb is right, change this node to 60mb in pareNodeList.py; if 50mb is right, run CONFIG SET maxmemory 50mb on the node
+Nothing was changed. Fix the differences above, then run the same command again.
 ```
 
-Fix `pareConfig.py` (or accept that the node should change) until nothing differs. The compared settings are the data directory and file names, bind and port, log, pid and socket paths, persistence (`save`, `appendonly`, `appendfsync`), cluster settings, `maxmemory`, the slowlog and latency settings, and the passwords (compared but **never printed**). Settings that decide which data files a node loads (`dbfilename`, `appendfilename`, `appenddirname`, `appendonly`) are compared even when the template does not write them, against Redis's defaults.
+Why it stops: if the file were installed as it is, the node would silently go back to the value in the file at its next restart. The compared settings are the data directory and file names, bind and port, log, pid and socket paths, persistence (`save`, `appendonly`, `appendfsync`), cluster settings, `maxmemory`, the slowlog and latency settings, and the passwords (compared but **never printed**). Settings that decide which data files a node loads (`dbfilename`, `appendfilename`, `appenddirname`, `appendonly`) are compared even when the template does not write them, against Redis's defaults.
+
+A data directory that is spelled differently from what Redis reports (a symlinked `/data`) is not a difference: when the two spellings differ, the server resolves the path and the directories are compared as real paths. This needs the ssh user (default `pareOSUser`).
 
 ### 6. `apply`: install the configs
 
 ```bash
-./pare-recover.py apply --ssh-user redisuser [--manager-ip 10.0.0.9] [--yes]
+./pare-recover.py apply [--yes]
 ```
 
-Runs `plan`, then `check`, and stops without changing anything if either is not clean. Then, per node:
+Runs `plan`, then the server check, and stops without changing anything if either is not clean. It asks `Put the configs back on N nodes ...? [y/N]` unless you pass `--yes`. Per node:
 
-1. creates the directory `<redisConfigDir>node<N>/` if it is missing,
-2. copies an existing config to `<file>.bak.<YYYYmmddHHMMSS>`,
-3. writes the new config through a temporary file with mode **600**, and verifies its checksum and mode,
-4. recreates `nodes.conf` with `CLUSTER SAVECONFIG` (the node keeps its node ID).
+- a config file that is **already correct** is left alone (only its mode is made 600),
+- a **missing** one is written through a temporary file with mode **600**, and its checksum and mode are verified,
+- a file with **different content** is copied to `<file>.bak.<YYYYmmddHHMMSS>` first,
+- `nodes.conf` is recreated with `CLUSTER SAVECONFIG` when it is missing or the config was written (the node keeps its node ID); an existing `nodes.conf` of an unchanged node is not touched.
 
 ```
-#1 10.0.0.1:7001
-  PASS  config      .../conf/node1/redisN1_P7001.conf written
-  PASS  mode        mode 600
-  PASS  nodes.conf  CLUSTER SAVECONFIG ok
-...
-Done. No node was restarted.
+  OK    #1 10.0.0.1:7001  already correct, left alone
+  OK    #2 10.0.0.1:7002  restored (config written, nodes.conf ready)
+  OK    #3 10.0.0.2:7001  updated (the old file was kept as redisN3_P7001.conf.bak.20261214003340)
+Done: 1 restored, 1 updated, 1 already correct, 0 failed. No node was restarted.
 ```
 
-It asks `Install N configs and recreate nodes.conf? [y/N]` unless you pass `--yes`.
-
-The installed files are byte-identical to what Paredicma's own Create Cluster / Add Node writes, so a later Paredicma deploy changes nothing.
+The installed files are byte-identical to what Paredicma's own Create Cluster / Add Node writes, so a later Paredicma deploy changes nothing. `restore` (Case 1) is this same step, preceded by its own `discover`.
 
 ## After `apply`
 
@@ -251,14 +285,14 @@ If the nodes disagree (a command missing on some nodes and present on others), `
 |---|---|
 | `authentication failed (wrong or missing Redis password)` | Wrong `PARE_REDIS_PASSWORD`. |
 | `Could not connect to Redis at ...` | The seed (or a node) is not reachable from the manager on its Redis port. Check the address, port and firewall. |
-| `redis-cli was not found` | Install it on the manager or pass `--redis-cli /path/to/redis-cli` before the step name. |
+| `redis-cli was not found (looked in ...)` | It is looked for in `PATH`, in the `redisBinaryDir` of your `pareConfig.py` and next to the binary the nodes run. Install it on the manager, or pass `--redis-cli /path/to/redis-cli`. |
 | `PROBLEM: ... does not follow <conf dir>/node<N>/...` | The node was not created by Paredicma, or runs without a config file. Not supported; see [Limits](#limits). |
 | `ERR unknown command 'CONFIG' ... A renamed command?` | See [Renamed commands](#renamed-commands) and use `--rename CONFIG=<name>`. |
 | `check`: `process ... runs as uid X, the ssh user is uid Y` | `--ssh-user` is not the OS user that owns the Redis processes. Use that user. |
 | `check`: `not writable` or `missing and ... is not writable` | Fix the owner or mode of that directory on the server, then run `check` again. |
 | `check`: `data.manifest not found` or `data.aof not found` | The node's AOF is not where Redis says it is, or it was moved. Do not continue until the files are found. |
 | `check`: `ssh: ... Permission denied` or `Connection refused` | Passwordless ssh is not set up for that user and server, or the server is down. Fix it, then wait a moment before retrying: repeated failed logins can get your manager banned by tools like fail2ban. |
-| `plan`: `DIFFERS` on `dir` | The `dir` in `pareConfig.py` is not the real path the node uses. Use the real path (see [Data files](#data-files-rdb-and-aof)). |
+| `does NOT match your pareConfig.py / pareNodeList.py` | Your files and the node disagree. Each difference comes with what to do; fix it and run the same command again. A `dir` that is only a symlink spelling is not reported. |
 | `plan`: `(not set: default ...)` | A data-file setting the template does not write; add the suggested line to `redisParameters`. |
 | `plan`: `BLOCKED FLUSHALL ...` | See [Renamed commands](#renamed-commands). |
 | `Cannot load the Paredicma modules` | `plan` and `apply` need the reviewed `pareConfig.py` and `pareNodeList.py` next to `pare-recover.py`. |
@@ -282,19 +316,22 @@ If the nodes disagree (a command missing on some nodes and present on others), `
 
 ## Command reference
 
-Global options go **before** the step name:
+Options may be given before or after the step name:
 
 ```
-./pare-recover.py [--dir recovery] [--redis-cli redis-cli] <step> [options]
+./pare-recover.py <step> [options]
 ```
 
 | Step | Options |
 |---|---|
-| `discover` | `--seed host:port` (required), `--rename COMMAND=name` (repeatable) |
+| `restore` | `--seed host:port`, `--ssh-user`, `--manager-ip`, `--rename COMMAND=name` (repeatable), `--yes`, `--accept-renames` |
+| `discover` | `--seed host:port`, `--rename COMMAND=name` (repeatable) |
 | `renames` | `--rename COMMAND=name` (repeatable; empty name = stays disabled) |
-| `generate` | `--ssh-user` (required), `--project`, `--manager-ip`, `--web-port`, `--cpu-cores` |
-| `check` | `--ssh-user` (required), `--manager-ip` |
-| `plan` | `--accept-renames` |
-| `apply` | `--ssh-user` (required), `--manager-ip`, `--yes`, `--accept-renames` |
+| `generate` | `--ssh-user`, `--project`, `--manager-ip`, `--web-port`, `--cpu-cores` |
+| `check` | `--ssh-user`, `--manager-ip`, `-v` / `--verbose` |
+| `plan` | `--ssh-user`, `--manager-ip`, `--accept-renames` |
+| `apply` | `--ssh-user`, `--manager-ip`, `--yes`, `--accept-renames` |
 
-`--manager-ip` is the address of the machine you run the tool on, so its own nodes are handled locally and not over ssh. Exit status: `0` clean, `1` something to fix, `2` an error such as a bad argument or an unreachable cluster.
+Every step also accepts `--dir` (working directory, default `recovery`) and `--redis-cli`.
+
+Defaults when your Paredicma files exist: `--ssh-user` is `pareOSUser`, `--seed` is the nodes in `pareNodeList.py` (the next one is tried when a node does not answer, but a wrong password stops at once), and `--redis-cli` is found as described under [Before you start](#before-you-start). `--manager-ip` is the address of the machine you run the tool on, so its own nodes are handled locally and not over ssh. Exit status: `0` clean, `1` something to fix, `2` an error such as a bad argument or an unreachable cluster.

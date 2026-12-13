@@ -180,7 +180,8 @@ class PreFlight(unittest.TestCase):
         self.write(f'{self.root}/conf/node1/redisN1_P7001.conf', 'x')
         got = self.states()
         self.assertEqual(got['binary'][0], 'fail')
-        self.assertEqual(got['config'][0], 'warn')
+        self.assertEqual(got['config'][0], 'ok')                          # information, not a warning
+        self.assertIn('exists', got['config'][1])
 
     def test_unreachable_server_is_one_failed_check(self):
         self.node['host'] = '192.0.2.1'                                # TEST-NET, nothing answers
@@ -365,6 +366,16 @@ class RenamedCommands(unittest.TestCase):
             rec.derive_settings(discovery(node(1, '10.0.0.1', 7001)), 'alper', '', renames={'FLUSHALL': 'x"\nshutdown'})
 
 
+class CompactOutput(unittest.TestCase):
+    def test_check_results_are_grouped(self):
+        report = {'h1:1': [('ssh', 'ok', 'x'), ('dir.pid', 'warn', 'not writable: /var/run')],
+                  'h1:2': [('ssh', 'ok', 'x'), ('dir.pid', 'warn', 'not writable: /var/run')],
+                  'h2:1': [('ssh', 'ok', 'x'), ('dir.log', 'fail', 'not writable: /l'), ('dir.pid', 'warn', 'not writable: /var/run')]}
+        groups = rec.group_check_results(report)
+        self.assertEqual([(s, n, len(nodes)) for s, n, _, nodes in groups], [('fail', 'dir.log', 1), ('warn', 'dir.pid', 3)])
+        self.assertEqual(rec.group_check_results({'h:1': [('ssh', 'ok', 'x')]}), [])
+
+
 class CommandLine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -382,9 +393,89 @@ class CommandLine(unittest.TestCase):
                      ('discover', '--redis-cli', '/x/redis-cli', '--seed', 'h:1')):
             self.assertEqual(self.parse(*argv).redis_cli, '/x/redis-cli', argv)
 
+    def test_ssh_user_and_seed_are_optional_and_restore_exists(self):
+        args = self.parse('restore')
+        self.assertEqual((args.ssh_user, args.seed, args.yes), (None, None, False))     # filled from pareConfig.py
+        self.assertIsNone(self.parse('discover').seed)
+        self.assertIsNone(self.parse('check').ssh_user)
+        self.assertTrue(self.parse('check', '-v').verbose)
+
+    def test_redis_cli_is_found_by_itself(self):
+        import shutil
+        import tempfile
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        real = shutil.which
+        try:
+            shutil.which = lambda name: None                                   # not in PATH
+            os.makedirs(f'{root}/bin/src')
+            cli = f'{root}/bin/src/redis-cli'
+            with open(cli, 'w') as f:
+                f.write('#!/bin/sh\n')
+            os.chmod(cli, 0o755)
+            self.assertEqual(self.cli.resolve_redis_cli('/given/redis-cli', {}, root), '/given/redis-cli')
+            self.assertEqual(self.cli.resolve_redis_cli(None, {'redisBinaryDir': f'{root}/bin/'}, root), cli)
+            rec.save_discovery({'nodes': [{'info': {'executable': f'{root}/bin/src/redis-server'}}]}, root)
+            self.assertEqual(self.cli.resolve_redis_cli(None, {}, root), cli)       # next to the binary the nodes run
+            os.remove(cli)
+            with self.assertRaisesRegex(rec.RecoverError, '--redis-cli'):
+                self.cli.resolve_redis_cli(None, {'redisBinaryDir': f'{root}/bin/'}, root)
+            shutil.which = lambda name: '/usr/bin/redis-cli'
+            self.assertEqual(self.cli.resolve_redis_cli(None, {}, root), '/usr/bin/redis-cli')
+        finally:
+            shutil.which = real
+
+    def test_the_first_node_that_answers_is_the_seed_and_a_wrong_password_stops_at_once(self):
+        calls = []
+        saved = rec.discover
+
+        def fake(host, port, password, redis_cli):
+            calls.append(host)
+            if host == 'down':
+                raise rec.RecoverError(f'{host}:{port} CLUSTER NODES: Could not connect to Redis')
+            if host == 'badpw':
+                raise rec.RecoverError(f'{host}:{port}: authentication failed (wrong or missing Redis password).')
+            return {'nodes': []}
+        rec.discover = fake
+        try:
+            self.assertEqual(self.cli.discover_any(['down:1', 'up:2', 'other:3'], 'pw', 'rc')[0], 'up:2')
+            self.assertEqual(calls, ['down', 'up'])
+            calls.clear()
+            with self.assertRaisesRegex(rec.RecoverError, 'authentication failed'):
+                self.cli.discover_any(['badpw:1', 'up:2'], 'pw', 'rc')
+            self.assertEqual(calls, ['badpw'])                                       # not retried against other nodes
+            with self.assertRaisesRegex(rec.RecoverError, 'No node answered'):
+                self.cli.discover_any(['down:1'], 'pw', 'rc')
+        finally:
+            rec.discover = saved
+
+    def test_the_plan_is_explained_in_plain_words(self):
+        import contextlib
+        import io
+        n = node(1, '192.168.50.144', 6379)
+        items = [{'number': 1, 'node': n, 'text': '', 'renames': [],
+                  'diffs': [('maxmemory', '50mb', '62914560')]},
+                 {'number': 2, 'node': node(2, '192.168.50.144', 6389), 'text': '', 'diffs': [], 'renames': []}]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            clean = self.cli.print_plan(items)
+        text = out.getvalue()
+        self.assertFalse(clean)
+        self.assertIn('your files: 50mb', text)
+        self.assertIn('the node runs: 60mb', text)                                    # bytes shown as people read them
+        self.assertNotIn('62914560', text.replace('50mb', ''))
+        self.assertIn('pareNodeList.py', text)
+        self.assertIn('CONFIG SET maxmemory 50mb', text)
+        self.assertNotIn('#2', text)                                                  # nodes that match are not listed
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            clean = self.cli.print_plan([items[1]])
+        self.assertTrue(clean)
+        self.assertIn('all 1 configs match', out.getvalue())
+
     def test_defaults_and_precedence(self):
         args = self.parse('plan')
-        self.assertEqual((args.redis_cli, args.dir), ('redis-cli', 'recovery'))
+        self.assertEqual((args.redis_cli, args.dir), (None, 'recovery'))     # None: found by itself
         args = self.parse('--redis-cli', '/a', '--dir', 'd1', 'check', '--ssh-user', 'u')
         self.assertEqual((args.redis_cli, args.dir), ('/a', 'd1'))          # not reset by the step's own default
         args = self.parse('--redis-cli', '/a', 'check', '--ssh-user', 'u', '--redis-cli', '/b')
@@ -470,6 +561,29 @@ daemonize yes
         text = self.TEXT.replace('appendonly yes\n', '')
         self.assertEqual([k for k, _, _ in rec.compare_with_live(text, self.LIVE)], ['appendonly'])
 
+    def test_a_dir_spelled_through_a_symlink_is_the_same_directory(self):
+        diffs = [('dir', '/data/demo/', '/mnt/disk1/data/demo'), ('maxmemory', '50mb', '62914560')]
+        resolver = lambda host, path: {'/data/demo/': '/mnt/disk1/data/demo'}.get(path)
+        kept = rec._forgive_symlinked_dir(diffs, 'h', resolver)
+        self.assertEqual([k for k, _, _ in kept], ['maxmemory'])                    # only dir is forgiven
+        other = rec._forgive_symlinked_dir(diffs, 'h', lambda h, p: '/somewhere/else')
+        self.assertEqual([k for k, _, _ in other], ['dir', 'maxmemory'])             # a really different dir stays
+        self.assertEqual(rec._forgive_symlinked_dir(diffs, 'h', lambda h, p: None), diffs)    # cannot resolve: stays
+        self.assertEqual(rec._forgive_symlinked_dir(diffs, 'h', None), diffs)         # no server access: stays
+
+    def test_the_server_resolves_a_real_path(self):
+        import shutil
+        import tempfile
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(f'{root}/real/data')
+        os.symlink(f'{root}/real', f'{root}/link')
+        resolve = rec.resolver(rec.Runner('x'))
+        self.assertEqual(resolve('127.0.0.1', f'{root}/link/data/'), f'{root}/real/data')
+        self.assertIsNone(resolve('127.0.0.1', f'{root}/nothing/here'))
+        with self.assertRaises(rec.RecoverError):
+            resolve('127.0.0.1', '/data/x"; id; "')
+
     def test_node_list_must_match_the_cluster(self):
         d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
         matched, problems = rec.expected_nodes([('10.0.0.1', '7001', '50mb', True), ('10.0.0.2', '7001', '50mb', True)], d)
@@ -486,6 +600,54 @@ daemonize yes
             rec.write_script('/data/conf/node1/x.conf', '2026; id')
         with self.assertRaises(rec.RecoverError):
             rec.write_script('/data/conf/x"; id; "', '20261213101010')
+
+    def test_a_correct_config_is_left_alone(self):
+        import tempfile
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(__import__('shutil').rmtree, root, True)
+        n = node(1, '127.0.0.1', 7001, **{'cluster-config-file': f'{root}/conf/node1/node1_P7001.conf', 'dir': root + '/data'})
+        n['info']['config_file'] = f'{root}/conf/node1/redisN1_P7001.conf'
+        n['info']['executable'] = '/x/redis-7.4.2/src/redis-server'
+        item = {'node': n, 'text': self.TEXT}
+        runner = rec.Runner('x')
+        calls = []
+        saved = rec.redis_query
+        rec.redis_query = lambda *a, **k: calls.append(a[2]) or (0, 'OK')
+        try:
+            first = rec.apply_node(item, runner, 'pw', 'redis-cli', '20261213101010')
+            self.assertEqual(dict((s, d) for s, _, d in first)['nodes.conf'], 'recreated (CLUSTER SAVECONFIG)')
+            path = f'{root}/conf/node1/redisN1_P7001.conf'
+            with open(f'{root}/conf/node1/node1_P7001.conf', 'w') as f:                  # nodes.conf exists now
+                f.write('cluster state')
+            os.chmod(path, 0o644)                                                         # right content, wrong mode
+            before = os.stat(path).st_mtime_ns
+            calls.clear()
+            second = rec.apply_node(item, runner, 'pw', 'redis-cli', '20261213101011')
+        finally:
+            rec.redis_query = saved
+        steps = {s: d for s, _, d in second}
+        self.assertEqual(steps['config'], 'already correct')
+        self.assertEqual(steps['nodes.conf'], 'already present')
+        self.assertNotIn('backup', steps)                                                 # no .bak noise
+        self.assertEqual(calls, [])                                                       # CLUSTER SAVECONFIG not sent
+        self.assertEqual(os.stat(path).st_mtime_ns, before)                               # the file was not rewritten
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), '0o600')                     # but the mode was fixed
+        self.assertEqual([f for f in os.listdir(f'{root}/conf/node1') if '.bak.' in f], [])
+        os.remove(f'{root}/conf/node1/node1_P7001.conf')                                  # nodes.conf lost: recreated
+        calls.clear()
+        rec.redis_query = lambda *a, **k: calls.append(a[2]) or (0, 'OK')
+        try:
+            third = rec.apply_node(item, runner, 'pw', 'redis-cli', '20261213101012')
+        finally:
+            rec.redis_query = saved
+        self.assertEqual(dict((s, d) for s, _, d in third)['config'], 'already correct')
+        self.assertEqual(calls, [['CLUSTER', 'SAVECONFIG']])
+
+    def test_install_script_arguments_are_validated(self):
+        with self.assertRaises(rec.RecoverError):
+            rec.write_script('/data/conf/node1/x.conf', '20261213101010', 'not-a-checksum')
+        with self.assertRaises(rec.RecoverError):
+            rec.write_script('/data/conf/node1/x.conf', '20261213101010', 'a' * 64, '/data/x"; id; "')
 
     def test_apply_node_installs_backs_up_and_checks_the_result(self):
         import hashlib

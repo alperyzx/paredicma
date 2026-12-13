@@ -490,6 +490,8 @@ def node_paths(node):
         'sock': _abs_path(os.path.dirname(_abs_path(cfg.get('unixsocket') or '/tmp/x', 'unixsocket', data_dir)), 'socket dir'),
         'binary': _abs_path(info['executable'], 'binary'),
         'confile': layout.group('confdir') + f'node{node["number"]}/redisN{node["number"]}_P{node["port"]}.conf',
+        'clusterfile': _abs_path(cfg['cluster-config-file'], 'cluster-config-file', data_dir)
+        if cfg.get('cluster-config-file') else '',
         'rdb': data_dir.rstrip('/') + '/' + names['dbfilename'] if names['dbfilename'] and cfg.get('save') else '',
         'aofdir': data_dir.rstrip('/') + '/' + (names['appenddirname'] or 'appendonlydir')
         if cfg.get('appendonly') == 'yes' else '',
@@ -531,8 +533,8 @@ def check_script(paths, pid):
     s += _dir_script('dir.pid', paths['pid'], False, bad='warn')
     s += _dir_script('dir.sock', paths['sock'], False, bad='warn')
     s += f'[ -x {q(paths["binary"])} ] && chk binary ok {q(paths["binary"])} || chk binary fail "not executable: {paths["binary"]}"\n'
-    s += (f'c={q(paths["confile"])}\nif [ -e "$c" ]; then chk config warn "exists and will be backed up: $c"; '
-          f'else chk config ok "absent: $c"; fi\n')
+    s += (f'c={q(paths["confile"])}\nif [ -e "$c" ]; then chk config ok "exists (left alone when identical, else backed up): $c"; '
+          f'else chk config ok "missing, will be restored: $c"; fi\n')
     if paths['rdb']:
         s += (f'f={q(paths["rdb"])}\nif [ -r "$f" ] && [ -w "$f" ]; then chk data.rdb ok "$f ($(wc -c < "$f" | tr -d " ") bytes)"; '
               f'elif [ -e "$f" ]; then chk data.rdb fail "not readable/writable: $f"; '
@@ -731,7 +733,25 @@ def expected_nodes(app_nodes, discovery):
     return matched, problems
 
 
-def plan(app_nodes, discovery, render, password, redis_cli='redis-cli'):
+def _forgive_symlinked_dir(diffs, host, resolve_dir):
+    """
+    Redis reports dir with symlinks resolved (a linked /data shows as its target), so the dir in pareConfig.py may
+    differ in spelling from the live one and still be the same directory. Ask the server to resolve it; a dir
+    difference is dropped only when both are the same real directory.
+    """
+    if not resolve_dir:
+        return diffs
+    kept = []
+    for key, mine, live in diffs:
+        if key == 'dir':
+            real = resolve_dir(host, mine)
+            if real and real.rstrip('/') == str(live).rstrip('/'):
+                continue
+        kept.append((key, mine, live))
+    return kept
+
+
+def plan(app_nodes, discovery, render, password, redis_cli='redis-cli', resolve_dir=None):
     """
     Regenerate every node's config with render(ip, number, port, maxmemory) and compare it with the live node.
     Returns a list of dicts: number, node, text, diffs, renames. Raises RecoverError for a list that does not match.
@@ -748,54 +768,72 @@ def plan(app_nodes, discovery, render, password, redis_cli='redis-cli'):
         wanted = parse_renames(parse_conf(text)[1])
         rows = classify_renames(wanted, probe_node(node, password, redis_cli),
                                 lambda cmd, name, h=host, p=port: name_works(h, p, cmd, name, password, redis_cli))
-        items.append({'number': number, 'node': node, 'text': text, 'diffs': compare_with_live(text, live),
-                      'renames': rows})
+        diffs = _forgive_symlinked_dir(compare_with_live(text, live), host, resolve_dir)
+        items.append({'number': number, 'node': node, 'text': text, 'diffs': diffs, 'renames': rows})
     return items
 
 
 # ───────────────────────────────────────── apply ─────────────────────────────────────────
 
-def write_script(conf_path, stamp):
+def write_script(conf_path, stamp, expected_sha=None, nodes_conf=None):
     """
-    Shell script that installs one node's config from stdin: creates the directory, backs up an existing file,
-    writes a temporary file (mode 600), moves it into place and prints its checksum and mode.
+    Shell script that installs one node's config from stdin: creates the directory, leaves the file alone when it
+    already has the expected checksum (only the mode is made 600), otherwise backs it up, writes a temporary file
+    (mode 600) and moves it into place. Prints SHA, MODE, UNCHANGED (when it was identical) and NODESCONF yes/no.
     """
     q = shlex.quote
     if not re.fullmatch(r'[0-9]{14}', str(stamp)):
         raise RecoverError('Invalid backup timestamp.')
+    if expected_sha is not None and not re.fullmatch(r'[0-9a-f]{64}', str(expected_sha)):
+        raise RecoverError('Invalid checksum.')
     f = q(_abs_path(conf_path, 'config path'))
-    return (f'f={f}; d=$(dirname "$f")\n'
-            f'mkdir -p "$d" || {{ echo "ERROR cannot create $d"; exit 1; }}\n'
-            f'if [ -e "$f" ]; then cp -p "$f" "$f.bak.{stamp}" || {{ echo "ERROR backup failed"; exit 1; }}; echo "BACKUP $f.bak.{stamp}"; fi\n'
-            f'umask 077\n'
-            f'cat > "$f.tmp" || {{ echo "ERROR cannot write $f.tmp"; exit 1; }}\n'
-            f'chmod 600 "$f.tmp" && mv "$f.tmp" "$f" || {{ echo "ERROR cannot install $f"; exit 1; }}\n'
-            f'echo "SHA $(sha256sum "$f" 2>/dev/null | cut -d" " -f1 || shasum -a 256 "$f" | cut -d" " -f1)"\n'
-            f'echo "MODE $(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")"\n')
+    tail = ('echo "SHA $(sha "$f")"\n'
+            'echo "MODE $(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")"\n')
+    if nodes_conf:
+        tail += f'if [ -e {q(_abs_path(nodes_conf, "cluster-config-file"))} ]; then echo "NODESCONF yes"; else echo "NODESCONF no"; fi\n'
+    script = (f'f={f}; d=$(dirname "$f")\n'
+              'sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d" " -f1; }\n'
+              'mkdir -p "$d" || { echo "ERROR cannot create $d"; exit 1; }\n')
+    if expected_sha:
+        script += (f'if [ -e "$f" ] && [ "$(sha "$f")" = {expected_sha} ]; then chmod 600 "$f"; echo "UNCHANGED yes"\n'
+                   f'{tail}exit 0; fi\n')
+    script += (f'if [ -e "$f" ]; then cp -p "$f" "$f.bak.{stamp}" || {{ echo "ERROR backup failed"; exit 1; }}; '
+               f'echo "BACKUP $f.bak.{stamp}"; fi\n'
+               'umask 077\n'
+               'cat > "$f.tmp" || { echo "ERROR cannot write $f.tmp"; exit 1; }\n'
+               'chmod 600 "$f.tmp" && mv "$f.tmp" "$f" || { echo "ERROR cannot install $f"; exit 1; }\n' + tail)
+    return script
 
 
 def apply_node(item, runner, password, redis_cli, stamp):
     """
-    Install one node's regenerated config and recreate its nodes.conf. Returns [(step, state, detail)].
-    It never restarts the node.
+    Install one node's regenerated config and make sure nodes.conf exists. A config that is already correct is left
+    alone. Returns [(step, state, detail)]. It never restarts the node.
     """
     node, text = item['node'], item['text']
     paths = node_paths(node)
     results = []
     payload = text + '\n'                  # the same bytes the app's own writer (fileClearWrite) produces
-    status, out = runner.run(node['host'], write_script(paths['confile'], stamp), input_text=payload)
+    expected = hashlib.sha256(payload.encode()).hexdigest()
+    status, out = runner.run(node['host'], write_script(paths['confile'], stamp, expected, paths['clusterfile'] or None),
+                             input_text=payload)
     lines = dict(line.split(' ', 1) for line in out.splitlines() if ' ' in line)
     if status != 0 or 'SHA' not in lines:
         return [('config', 'fail', lines.get('ERROR') or (out.splitlines() or ['no answer'])[0])]
+    unchanged = 'UNCHANGED' in lines
     if 'BACKUP' in lines:
         results.append(('backup', 'ok', lines['BACKUP']))
-    expected = hashlib.sha256(payload.encode()).hexdigest()
-    results.append(('config', 'ok' if lines['SHA'] == expected else 'fail',
-                    f'{paths["confile"]} written' if lines['SHA'] == expected else 'the written file differs from the plan'))
+    same = lines['SHA'] == expected
+    results.append(('config', 'ok' if same else 'fail',
+                    ('already correct' if unchanged else f'{paths["confile"]} written') if same
+                    else 'the written file differs from the plan'))
     results.append(('mode', 'ok' if lines.get('MODE') == '600' else 'fail', f'mode {lines.get("MODE")}'))
+    if unchanged and lines.get('NODESCONF') == 'yes':
+        results.append(('nodes.conf', 'ok', 'already present'))
+        return results
     st, out = redis_query(node['host'], node['port'], ['CLUSTER', 'SAVECONFIG'], password, redis_cli)
     results.append(('nodes.conf', 'ok' if st == 0 and out.strip() == 'OK' else 'fail',
-                    'CLUSTER SAVECONFIG ok' if out.strip() == 'OK' else out.splitlines()[0] if out else 'no answer'))
+                    'recreated (CLUSTER SAVECONFIG)' if out.strip() == 'OK' else out.splitlines()[0] if out else 'no answer'))
     return results
 
 
@@ -945,6 +983,14 @@ def classify_renames(wanted, available, works):
     return rows
 
 
+def resolver(runner):
+    """resolve_dir(host, path) for plan(): the real path of a directory on that server, or None."""
+    def resolve(host, path):
+        status, out = runner.run(host, f'cd {shlex.quote(_abs_path(path, "directory"))} 2>/dev/null && pwd -P', timeout=30)
+        return out.strip() if status == 0 and out.strip().startswith('/') else None
+    return resolve
+
+
 def save_renames(commands, directory):
     """commands: {CMD: {'name': str, 'live': bool}} -> recovery/renames.json (the names are mode 600, like a password)."""
     os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -966,3 +1012,18 @@ def use_live_names(commands):
     """Make redis_query use the names that really work on the cluster now."""
     COMMAND_NAMES.clear()
     COMMAND_NAMES.update({cmd: e['name'] for cmd, e in commands.items() if e['live'] and e['name']})
+
+
+def group_check_results(report):
+    """
+    Compact view of check_all(): [(state, check, detail, [nodes])] for everything that is not a plain pass, with the
+    same message on several nodes shown once, worst first.
+    """
+    groups = {}
+    for node, results in report.items():
+        for name, state, detail in results:
+            if state != 'ok':
+                groups.setdefault((state, name, detail), []).append(node)
+    order = {'fail': 0, 'warn': 1}
+    return [(state, name, detail, nodes) for (state, name, detail), nodes in
+            sorted(groups.items(), key=lambda kv: (order[kv[0][0]], kv[0][1], kv[0][2]))]
