@@ -35,6 +35,29 @@ webview: ./run.sh
 
 
 ## Unreleased
+#### Recovery: bring a running cluster back under Paredicma (`pare-recover.py`)
+You lost the node configuration files and the whole Paredicma directory, but the Redis nodes are still running and you know the Redis password. `pare-recover.py` rebuilds the configuration from the running nodes. It needs only `redis-cli` on the manager and ssh access to the servers (the same user Paredicma uses), and it does not need `pareConfig.py` or `pareNodeList.py`.
+
+    export PARE_REDIS_PASSWORD=...                # or you are asked; never a command-line argument
+    ./pare-recover.py discover --seed 10.0.0.1:7001                   # 1. read the cluster (read-only)
+    ./pare-recover.py generate --ssh-user redisuser [--cpu-cores 1,2] # 2. write recovery/pareConfig.py and pareNodeList.py
+    # review both files, copy them into the Paredicma directory, and run the next steps from there
+    ./pare-recover.py check --ssh-user redisuser                      # 3. permissions, directories, data files, disk (read-only)
+    ./pare-recover.py plan                                            # 4. regenerated configs against the live nodes (read-only)
+    ./pare-recover.py apply --ssh-user redisuser                      # 5. install configs, recreate nodes.conf
+
+- **What is read from the nodes:** `CLUSTER NODES` (all nodes), `INFO` (version, binary, config path, process ID, persistence health) and `CONFIG GET *` (paths, memory limit, persistence, cluster settings). The password is never written to `discovery.json`; the generated files are mode 600.
+- **Data files:** the RDB file is `<dir>/<dbfilename>` and the AOF files are in `<dir>/<appenddirname>/`, taken from the live node. `check` confirms they exist and are readable and writable, and that there is enough free space.
+- **`plan` is the safety net.** The configs are regenerated with Paredicma's own template and compared with what each node runs now (data directory, file names, memory limit, cluster settings, password). Any difference stops `apply` and is shown. Passwords are compared but never printed.
+- **`apply` changes files only.** It backs up an existing config (`<file>.bak.<timestamp>`), creates the directories, installs each config with mode 600 and recreates `nodes.conf` with `CLUSTER SAVECONFIG`. It never restarts a node. Nothing is changed unless the pre-flight and the plan are clean. It asks for confirmation (`--yes` skips it).
+- **Standard layout only.** The nodes must have been created by Paredicma (`<redisConfigDir>node<N>/redisN<N>_P<port>.conf`). A node that does not follow it is reported, not guessed.
+- **Ssh logins are kept few:** one probe per server first, so a wrong ssh user or a down server is one failed login, not one per node.
+- **Cannot be read from Redis, so review them in the generated files:** CPU pinning, `rename-command` lines (not supported yet: a regenerated config without them would re-enable the commands on the next restart) and `pareServerIp`.
+- **Tested** on a 6-node cluster on Ubuntu: all configs deleted, recovered, then every node killed with `kill -9` and started from the restored configs. Node IDs, roles, data and cluster state were intact.
+
+#### Node configuration now pins the data directory
+Generated node configs contain `dir "<redisDataDir>"`. Before, Redis used the directory it was started from (Paredicma starts nodes from `redisDataDir`), so a node restarted from another directory (systemd, a different shell) came up with no data and created a new, empty AOF there. Existing clusters are not affected until their configs are regenerated; the setting is the same directory the nodes already use.
+
 #### Monitor page
 - *Ping Nodes*, *List Nodes*, *Slot Info*, *Cluster State Info* and *Memory Usage* are compact and load when the section is opened. The old buttons became a *Refresh* button at the top right, on the same line as the counts, with the time of the last update.
 - *Node Info* and *Server Info* run when the section is opened, with the first node, command and server selected. Changing a combobox runs them again automatically, so the *Get Server Info* button is gone and the *Refresh* button sits at the top right.
