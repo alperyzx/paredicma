@@ -27,7 +27,7 @@ There are two situations, and two ways to use it:
 | You need | Why |
 |---|---|
 | At least one **running node** and the **Redis password** | Everything is read from the live cluster. If every node is down and every config is lost, this tool cannot help (only the data files are left). |
-| `redis-cli` on the manager | Used for all queries. It is found by itself: in `PATH`, else in the `redisBinaryDir` of your `pareConfig.py`, else next to the Redis binary the nodes run. If none of those exists, pass `--redis-cli /path/to/redis-cli` (before or after the step name). |
+| `redis-cli` on the manager | Used for all queries. It is found by itself: in `PATH`, else in the `redisBinaryDir` of your `pareConfig.py`, else next to the Redis binary the nodes run, else in Paredicma's own binary directory (`/data/<user>/.reBin/redis-*/src/redis-cli` or `~/.reBin/redis-*/src/redis-cli`, newest version, and only a file that belongs to you). If none of those exists, pass `--redis-cli /path/to/redis-cli` (before or after the step name). |
 | Network access from the manager to every node's Redis port | The cluster is read over the normal Redis protocol. |
 | **Passwordless ssh** from the manager to every server, as the OS user that owns the Redis processes | Used by `check` and `apply`/`restore` (the same user Paredicma uses, `pareOSUser`, which is the default for `--ssh-user`). A server that is the manager itself is handled locally. |
 | The Redis password in `PARE_REDIS_PASSWORD` (or you are prompted) | The password is never a command-line argument, so it is not visible in the process list, and it is never written to `discovery.json`. |
@@ -50,7 +50,6 @@ That is all. It reads the cluster through the nodes in your `pareNodeList.py`, c
 ```
 Found 6 nodes through 192.168.1.29:19101.
 Compared with the running nodes: all 6 configs match.
-  WARN  dir.pid  not writable: /var/run  (all 6 nodes)
 Server check: 6 of 6 nodes ready.
 Put the configs back on 6 nodes (files that are already correct are left alone)? [y/N] y
   OK    #1 192.168.1.29:19101  already correct, left alone
@@ -145,9 +144,10 @@ Then copy the two files next to `pare-recover.py` (and into the Paredicma direct
 Read-only, over ssh. Each server is logged into **once** to test the connection, so a wrong ssh user or a down server is one failed login, not one per node. The output lists only what needs your attention, with the same message on several nodes shown once:
 
 ```
-  WARN  dir.pid  not writable: /var/run  (all 6 nodes)
 Server check: 6 of 6 nodes ready.
 ```
+
+Problems are listed above that line, one per kind. When everything is fine there is nothing but the summary.
 
 `-v` lists every check of every node (ssh login, process owner, data, config, log, pid and socket directories, binary, existing config, RDB file, AOF directory and manifest, free disk space):
 
@@ -164,7 +164,7 @@ Server check: 6 of 6 nodes ready.
 | State | Meaning |
 |---|---|
 | `PASS` | Fine (not shown in the short output). |
-| `WARN` | Not fatal: for example the RDB file was never saved, the pid or socket directory is not writable (Redis only logs that), or Redis itself reports a failed last save. |
+| `WARN` | Not fatal: for example the RDB file was never saved, or Redis itself reports a failed last save. (A pid or socket directory that is not writable, such as `/var/run` for a non-root user, is not reported: Redis only logs a warning and runs without it. `-v` shows it as a `PASS` with a note.) |
 | `FAIL` | Fix it before going on (exit status 1): the ssh user is not the owner of the Redis process, a data or log directory is missing or read-only, the AOF directory or manifest is missing, the binary is not executable, or there is less free space than data. |
 
 `check` reads the current process ID from each node, so a restart since `discover` does not matter.
@@ -192,7 +192,7 @@ Nothing was changed. Fix the differences above, then run the same command again.
 
 Why it stops: if the file were installed as it is, the node would silently go back to the value in the file at its next restart. The compared settings are the data directory and file names, bind and port, log, pid and socket paths, persistence (`save`, `appendonly`, `appendfsync`), cluster settings, `maxmemory`, the slowlog and latency settings, and the passwords (compared but **never printed**). Settings that decide which data files a node loads (`dbfilename`, `appendfilename`, `appenddirname`, `appendonly`) are compared even when the template does not write them, against Redis's defaults.
 
-A data directory that is spelled differently from what Redis reports (a symlinked `/data`) is not a difference: when the two spellings differ, the server resolves the path and the directories are compared as real paths. This needs the ssh user (default `pareOSUser`).
+A data directory that is spelled differently from what Redis reports (a symlinked `/data`) is not a difference: when the two spellings differ, the server resolves the path and the directories are compared as real paths. This needs the ssh user (`--ssh-user`, default `pareOSUser`); when there is none yet (your Paredicma files are lost and not copied back), `plan` runs without it and such a spelling difference is simply reported.
 
 ### 6. `apply`: install the configs
 

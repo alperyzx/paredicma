@@ -506,12 +506,15 @@ _PREFIX = 'chk() { printf "%s|%s|%s\\n" "$1" "$2" "$3"; }\n'
 
 
 def _dir_script(label, path, must_exist, bad='fail'):
+    """bad is the state when the directory cannot be used: 'fail', 'warn', or 'ok' for a directory Redis does not need
+    to run (the pid file and socket directories: Redis only logs a warning and runs without them)."""
     q = shlex.quote
-    missing = 'chk %s %s "missing: $p"' % (q(label), bad) if must_exist else (
-        'if [ -w "$par" ]; then chk %s ok "missing, will be created: $p"; else chk %s %s "missing and $par is not writable: $p"; fi'
-        % (q(label), q(label), bad))
+    note = ' (harmless: Redis runs without it)' if bad == 'ok' else ''
+    missing = 'chk %s %s "missing: $p%s"' % (q(label), bad, note) if must_exist else (
+        'if [ -w "$par" ]; then chk %s ok "missing, will be created: $p"; else chk %s %s "missing and $par is not writable: $p%s"; fi'
+        % (q(label), q(label), bad, note))
     return (f'p={q(path)}\nif [ -d "$p" ]; then if [ -w "$p" ]; then chk {q(label)} ok "$p"; '
-            f'else chk {q(label)} {bad} "not writable: $p"; fi\n'
+            f'else chk {q(label)} {bad} "not writable: $p{note}"; fi\n'
             f'else par=$(dirname "$p"); while [ ! -d "$par" ] && [ "$par" != / ]; do par=$(dirname "$par"); done\n{missing}; fi\n')
 
 
@@ -530,8 +533,8 @@ def check_script(paths, pid):
     s += _dir_script('dir.data', paths['data'], True)
     s += _dir_script('dir.conf', paths['conf'], False)
     s += _dir_script('dir.log', paths['log'], False)
-    s += _dir_script('dir.pid', paths['pid'], False, bad='warn')
-    s += _dir_script('dir.sock', paths['sock'], False, bad='warn')
+    s += _dir_script('dir.pid', paths['pid'], False, bad='ok')
+    s += _dir_script('dir.sock', paths['sock'], False, bad='ok')
     s += f'[ -x {q(paths["binary"])} ] && chk binary ok {q(paths["binary"])} || chk binary fail "not executable: {paths["binary"]}"\n'
     s += (f'c={q(paths["confile"])}\nif [ -e "$c" ]; then chk config ok "exists (left alone when identical, else backed up): $c"; '
           f'else chk config ok "missing, will be restored: $c"; fi\n')

@@ -31,6 +31,10 @@ import sys
 import pareRecover as rec
 
 STAGING = 'recovery'
+# commands that log in to the servers: they need an ssh user (plan only uses it to resolve a symlinked directory)
+SSH_USER_NEEDED = ('generate', 'check', 'apply', 'restore')
+# where Paredicma itself puts the Redis binaries: <base>/.reBin/redis-X.Y.Z/src/redis-cli
+STANDARD_REDIS_CLI = ('/data/*/.reBin/redis-*/src/redis-cli', '~/.reBin/redis-*/src/redis-cli')
 MARKS = {'ok': 'PASS', 'warn': 'WARN', 'fail': 'FAIL'}
 
 
@@ -87,8 +91,40 @@ def resolve_redis_cli(given, defaults, directory):
         tried.append(candidate)
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
+    standard = find_standard_redis_cli()
+    if standard:
+        return standard[0]
+    tried.append("Paredicma's standard directories (" + ', '.join(STANDARD_REDIS_CLI) + ')')
     raise rec.RecoverError('redis-cli was not found (looked in ' + ', '.join(tried) + '). '
                            'Pass --redis-cli /path/to/redis-cli or put its directory in PATH.')
+
+
+def find_standard_redis_cli(patterns=None):
+    """redis-cli in Paredicma's standard binary directories, newest version first. Only a file that belongs to the
+    current user is used (nobody else's binary is ever run)."""
+    import glob
+    import re
+    found = []
+    for pattern in patterns or STANDARD_REDIS_CLI:
+        for path in glob.glob(os.path.expanduser(pattern)):
+            try:
+                if os.path.isfile(path) and os.access(path, os.X_OK) and os.stat(path).st_uid == os.getuid():
+                    found.append(path)
+            except OSError:
+                pass
+
+    def version(path):
+        match = re.search(r'redis-([0-9]+(?:\.[0-9]+)*)', path)
+        return tuple(int(part) for part in match.group(1).split('.')) if match else ()
+    return sorted(found, key=version, reverse=True)
+
+
+def resolve_ssh_user(args, defaults):
+    """--ssh-user, else pareOSUser from pareConfig.py. Only the commands that log in to a server insist on one."""
+    user = getattr(args, 'ssh_user', None) or defaults.get('pareOSUser')
+    if not user and args.command in SSH_USER_NEEDED:
+        raise rec.RecoverError('No ssh user: pass --ssh-user (the OS user that owns the Redis processes).')
+    return user
 
 
 def discover_any(seeds, password, redis_cli):
@@ -545,9 +581,7 @@ def main(argv=None):
         defaults = app_defaults()
         args.redis_cli = resolve_redis_cli(args.redis_cli, defaults, args.dir)
         if hasattr(args, 'ssh_user'):
-            args.ssh_user = args.ssh_user or defaults.get('pareOSUser')
-            if not args.ssh_user:
-                raise rec.RecoverError('No ssh user: pass --ssh-user (the OS user that owns the Redis processes).')
+            args.ssh_user = resolve_ssh_user(args, defaults)
         return args.func(args)
     except (rec.RecoverError, rec.sec.InputError) as e:
         print('ERROR:', e, file=sys.stderr)

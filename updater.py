@@ -226,13 +226,13 @@ class ParedicmaUpdater:
         """
         Ensure shell scripts have executable permissions
         This is needed because GitHub archives don't preserve executable bits
-        Only run.sh needs to be executable (it's called directly with ./run.sh)
-        Python scripts are called as 'python3 updater.py' and don't need +x
+        run.sh and pare-recover.py are called directly (./run.sh, ./pare-recover.py)
+        The other Python scripts are called as 'python3 updater.py' and don't need +x
         """
         import stat
         
-        # Only run.sh needs to be executable (called directly with ./run.sh)
-        script_files = ['run.sh']
+        # called directly: ./run.sh and ./pare-recover.py
+        script_files = ['run.sh', 'pare-recover.py']
         
         for script_name in script_files:
             try:

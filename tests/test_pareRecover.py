@@ -155,7 +155,11 @@ class PreFlight(unittest.TestCase):
             os.chmod(f'{self.root}/log', 0o700)
             os.chmod(f'{self.root}/pid', 0o700)
         self.assertEqual(got['dir.log'][0], 'fail')
-        self.assertEqual(got['dir.pid'][0], 'warn')                    # a failed pidfile is not fatal for Redis
+        self.assertEqual(got['dir.pid'][0], 'ok')                      # Redis runs without a pid file: not reported
+        self.assertIn('not writable', got['dir.pid'][1])
+        self.assertIn('harmless', got['dir.pid'][1])
+        self.assertEqual(rec.group_check_results({'h:1': [(n, st, d) for n, (st, d) in got.items()]})[0][1], 'dir.log')
+        self.assertNotIn('dir.pid', [g[1] for g in rec.group_check_results({'h:1': [(n, st, d) for n, (st, d) in got.items()]})])
 
     def test_data_on_another_disk_through_symlinks(self):
         # the only way to keep rdb and aof elsewhere: symlinks inside dir (Redis takes one dir, no paths in the names)
@@ -414,8 +418,9 @@ class CommandLine(unittest.TestCase):
         import tempfile
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
-        real = shutil.which
+        real, standard = shutil.which, self.cli.STANDARD_REDIS_CLI
         try:
+            self.cli.STANDARD_REDIS_CLI = (f'{root}/no-such-place/*',)         # isolate from this machine's own binaries
             shutil.which = lambda name: None                                   # not in PATH
             os.makedirs(f'{root}/bin/src')
             cli = f'{root}/bin/src/redis-cli'
@@ -432,7 +437,55 @@ class CommandLine(unittest.TestCase):
             shutil.which = lambda name: '/usr/bin/redis-cli'
             self.assertEqual(self.cli.resolve_redis_cli(None, {}, root), '/usr/bin/redis-cli')
         finally:
-            shutil.which = real
+            shutil.which, self.cli.STANDARD_REDIS_CLI = real, standard
+
+    def test_redis_cli_is_found_in_paredicmas_own_binary_directory(self):
+        import shutil
+        import tempfile
+        root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        for version in ('8.4.1', '8.4.8', '8.10.0'):
+            os.makedirs(f'{root}/user/.reBin/redis-{version}/src')
+            path = f'{root}/user/.reBin/redis-{version}/src/redis-cli'
+            with open(path, 'w') as f:
+                f.write('#!/bin/sh\n')
+            os.chmod(path, 0o755)
+        os.makedirs(f'{root}/user/.reBin/redis-9.9.9/src')
+        with open(f'{root}/user/.reBin/redis-9.9.9/src/redis-cli', 'w') as f:            # not executable: never used
+            f.write('x')
+        patterns = (f'{root}/*/.reBin/redis-*/src/redis-cli',)
+        found = self.cli.find_standard_redis_cli(patterns)
+        self.assertEqual([p.split('/redis-')[1].split('/')[0] for p in found], ['8.10.0', '8.4.8', '8.4.1'])   # newest first
+        real = os.getuid
+        try:
+            os.getuid = lambda: real() + 1                                              # a file that belongs to someone else
+            self.assertEqual(self.cli.find_standard_redis_cli(patterns), [])
+        finally:
+            os.getuid = real
+        saved_patterns, real_which = self.cli.STANDARD_REDIS_CLI, shutil.which
+        try:
+            self.cli.STANDARD_REDIS_CLI = patterns
+            shutil.which = lambda name: None
+            self.assertTrue(self.cli.resolve_redis_cli(None, {}, root).endswith('redis-8.10.0/src/redis-cli'))
+            self.assertEqual(self.cli.resolve_redis_cli('/given', {}, root), '/given')   # an explicit choice always wins
+            self.cli.STANDARD_REDIS_CLI = (f'{root}/nothing/*',)
+            with self.assertRaisesRegex(rec.RecoverError, "standard directories"):
+                self.cli.resolve_redis_cli(None, {}, root)
+        finally:
+            self.cli.STANDARD_REDIS_CLI, shutil.which = saved_patterns, real_which
+
+    def test_plan_runs_without_an_ssh_user_but_the_commands_that_log_in_insist(self):
+        import argparse
+        for command in ('plan', 'discover', 'renames'):
+            args = argparse.Namespace(command=command, ssh_user=None)
+            self.assertIsNone(self.cli.resolve_ssh_user(args, {}))
+        for command in ('check', 'apply', 'restore', 'generate'):
+            with self.assertRaisesRegex(rec.RecoverError, '--ssh-user'):
+                self.cli.resolve_ssh_user(argparse.Namespace(command=command, ssh_user=None), {})
+            self.assertEqual(self.cli.resolve_ssh_user(argparse.Namespace(command=command, ssh_user=None),
+                                                       {'pareOSUser': 'bip'}), 'bip')
+            self.assertEqual(self.cli.resolve_ssh_user(argparse.Namespace(command=command, ssh_user='me'),
+                                                       {'pareOSUser': 'bip'}), 'me')
 
     def test_the_first_node_that_answers_is_the_seed_and_a_wrong_password_stops_at_once(self):
         calls = []
@@ -592,6 +645,29 @@ rename-command FLUSHDB  "qw**f0**tU"
         status, text, saved = self.run_renames([('pareConfig.py.default', self.MULTI)], [('FLUSHALL', 'aO**3p**qw')])
         self.assertTrue(saved['FLUSHALL']['live'])
         self.assertFalse(saved['FLUSHDB']['live'])
+
+
+class UpdaterModes(unittest.TestCase):
+    def test_the_updater_makes_the_scripts_you_run_directly_executable(self):
+        import shutil
+        import tempfile
+        import updater
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        for name in ('run.sh', 'pare-recover.py', 'updater.py'):                    # a zip from GitHub has no exec bits
+            with open(os.path.join(root, name), 'w') as f:
+                f.write('x')
+            os.chmod(os.path.join(root, name), 0o644)
+        updater.ParedicmaUpdater(root).ensure_scripts_executable()
+        self.assertTrue(os.access(os.path.join(root, 'run.sh'), os.X_OK))
+        self.assertTrue(os.access(os.path.join(root, 'pare-recover.py'), os.X_OK))
+        self.assertFalse(os.access(os.path.join(root, 'updater.py'), os.X_OK))      # run as python3 updater.py
+
+    def test_pare_recover_is_executable_in_the_repository(self):
+        import subprocess
+        out = subprocess.run(['git', 'ls-files', '-s', 'pare-recover.py'], cwd=os.path.join(os.path.dirname(__file__), '..'),
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout
+        self.assertTrue(out.startswith('100755'), out)
 
 
 class OneProbePerServer(unittest.TestCase):
