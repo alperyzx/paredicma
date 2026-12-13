@@ -91,7 +91,7 @@ def configure(password):
     setall('is_local_server', lambda ip: ip == LOCAL)
     setall('sleep', lambda *a, **k: None)
     setall('logWrite', lambda *a, **k: None)
-    setall('fileClearWrite', lambda *a, **k: None)
+    setall('fileClearWrite', lambda *a, **k: True)
     setall('fileAppendWrite', lambda *a, **k: None)
     setall('pingServer', lambda ip: True)
     setall('pingredisNode', lambda ip, port: True)

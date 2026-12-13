@@ -2681,7 +2681,16 @@ def redisConfMaker(nodeIP, nodeNumber, portNumber, maxMemorySize):
         redisConfigText += 'requirepass "' + redisPwd + '"\n'
         redisConfigText += 'masterauth "' + redisPwd + '"'
     redisConfigText += redisParameters
-    fileClearWrite(pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf', redisConfigText)
+    try:
+        os.makedirs(pareTmpDir, exist_ok=True)      # the local work directory may not exist yet on a fresh install
+    except OSError as e:
+        logWrite(pareLogFile,
+                 bcolors.FAIL + ' ::' + nodeIP + ':: Cannot create the local directory ' + pareTmpDir + ' : ' + str(e) + bcolors.ENDC)
+        return False
+    if not fileClearWrite(pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf', redisConfigText):
+        logWrite(pareLogFile,
+                 bcolors.FAIL + ' ::' + nodeIP + ':: Cannot write ' + pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf' + bcolors.ENDC)
+        return False
     logWrite(pareLogFile,
              bcolors.OKGREEN + ' ::' + nodeIP + '::' + pareTmpDir + 'redisN' + nodeNumber + '_P' + portNumber + '.conf file was created.' + bcolors.ENDC)
 
@@ -2903,11 +2912,14 @@ def fileReadFull(file):
 
 
 def fileClearWrite(file, writeText):
+    """Write writeText to file (replacing it). Returns True when the file was written, else False."""
     try:
         with open(file, 'w') as fp:  # Open file in write mode ('w' for text mode)
             fp.write(writeText + '\n')  # Writing text along with a newline character
+        return True
     except Exception as e:
         print(f"An error occurred while writing to the file {file}: {e}")
+        return False
 
 
 def logWrite(logFile, logText):

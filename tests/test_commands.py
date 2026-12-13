@@ -111,5 +111,36 @@ class ArgumentListHelpers(unittest.TestCase):
             pareFunc.runArgs = real
 
 
+class ConfigFileWriting(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp() + '/'
+        names = ('pareTmpDir', 'redisConfigDir', 'pareLogFile', 'unixSocketDir', 'pidFileDir', 'redisLogDir', 'is_local_server')
+        self.saved = {n: getattr(pareFunc, n) for n in names}
+        pareFunc.redisConfigDir = self.root + 'conf/'
+        pareFunc.pareLogFile = self.root + 'test.log'
+        pareFunc.is_local_server = lambda ip: True
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(pareFunc, n, v)
+
+    def test_a_missing_local_temp_directory_is_created(self):
+        pareFunc.pareTmpDir = self.root + 'not-there-yet/'            # a fresh install has no such directory
+        self.assertTrue(pareFunc.redisConfMaker('127.0.0.1', '1', '7001', '50mb'))
+        self.assertTrue(os.path.isfile(self.root + 'not-there-yet/redisN1_P7001.conf'))
+        self.assertTrue(os.path.isfile(self.root + 'conf/node1/redisN1_P7001.conf'))     # and it was copied on
+
+    def test_a_failed_write_is_reported_not_ignored(self):
+        open(self.root + 'a-file', 'w').close()
+        pareFunc.pareTmpDir = self.root + 'a-file/sub/'              # cannot be created: its parent is a file
+        self.assertFalse(pareFunc.redisConfMaker('127.0.0.1', '1', '7001', '50mb'))
+        self.assertFalse(os.path.exists(self.root + 'conf/node1/redisN1_P7001.conf'))
+
+    def test_fileClearWrite_reports_success(self):
+        self.assertTrue(pareFunc.fileClearWrite(self.root + 'x.txt', 'hello'))
+        self.assertFalse(pareFunc.fileClearWrite(self.root + 'no/such/dir/x.txt', 'hello'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -41,6 +41,7 @@ webview: ./run.sh
 - **Manager > Command for all nodes:** the command is handed to redis-cli as arguments. `;`, `|` and `$(...)` are no longer run by a shell on the manager host, and `CONFIG GET *` now reaches Redis as a pattern.
 - **Errors:** an unexpected error shows only a reference ID on the page. The details (message and traceback) are in the server log under that ID.
 - **Local nodes** are started only from a Redis version that is installed on that server.
+- **Fix:** deploying nodes (Maintenance > deploy / Cluster Maker) failed on a fresh install with `No such file or directory: 'temparedicma/redisN<n>_P<port>.conf'`, because the local work directory `temparedicma/` did not exist. It is now created automatically in the work directory, and a failed write stops the step instead of continuing.
 - **Passwords** with special characters (`;` `$` `&` `|` ...) now work, and the Redis password is hidden in logged cluster commands.
 
 #### Cleanup (safe to delete)
