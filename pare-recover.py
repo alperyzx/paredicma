@@ -204,10 +204,20 @@ def build_plan(args, password, discovery=None):
 
 
 RENAME_TEXT = {
-    'change': 'is named differently in your config than on the node: your config takes effect at the next restart',
-    'reenable': 'is renamed or disabled on the node, but your config does not rename it: a restart makes it available '
-                'under its standard name',
-    'unchecked': 'cannot be verified against the node',
+    'change': 'is named differently in your pareConfig.py than on the nodes',
+    'reenable': 'is renamed or disabled on the nodes, but your pareConfig.py has no rename-command line for it',
+    'unchecked': 'cannot be verified against the nodes',
+}
+RENAME_FIX = {
+    'change': """    Not meant to rename it? Then your pareConfig.py has the wrong name (a generated recovery/pareConfig.py has
+    RANDOM names). Put the names the nodes use now into redisParameters and check them:
+        ./pare-recover.py renames --rename {cmd}='<the name the nodes use>'
+    Really want a new name? A restart makes it live, and {cmd} is stored in the AOF and sent to replicas under the name
+    used: stop writes, run BGREWRITEAOF on every node, wait until it finishes, restart ALL nodes together, then rerun
+    with --accept-renames.""",
+    'reenable': """    Add  rename-command {cmd} "<the name the nodes use>"  (or  rename-command {cmd} ""  to keep it disabled) to
+    redisParameters in pareConfig.py. Without it a restart makes {cmd} available under its standard name again; as it is
+    stored in the AOF, do this before any restart. To accept that on purpose, rerun with --accept-renames.""",
 }
 
 
@@ -234,28 +244,29 @@ def hint_for(key, mine, live):
 def print_plan(items, accept_renames=False):
     """Print what differs (nothing when everything matches). Returns True when the plan is clean."""
     clean = True
+    groups = {}                                   # (command, status, blocking) -> nodes: said once, not once per node
     for item in items:
         node = item['node']
-        rows = [r for r in item['renames'] if r['status'] != 'verified']
-        if not item['diffs'] and not rows:
-            continue
         label = f'#{item["number"]} {node["host"]}:{node["port"]}'
-        if item['diffs']:
-            clean = False
-            print(f'{label} does NOT match your pareConfig.py / pareNodeList.py:')
-            for key, mine, live in item['diffs']:
-                print(f'    {key:<28} your files: {show_value(key, mine)!s:<24} the node runs: {show_value(key, live)}')
-                print(f'      -> {hint_for(key, mine, live)}')
-        else:
-            print(f'{label}:')
-        for row in rows:
-            blocked = row['blocking'] and not accept_renames
-            clean = clean and not blocked
-            print(f'    {"BLOCKED" if blocked else "NOTE":<8} {row["cmd"]} {RENAME_TEXT[row["status"]]}')
-            if row['blocking']:
-                print('             FLUSHALL/FLUSHDB are stored in the AOF and sent to replicas under the name used: stop '
-                      'writes, run BGREWRITEAOF on every node, wait for it to finish, then restart ALL nodes together. '
-                      'Then rerun with --accept-renames.')
+        for row in item['renames']:
+            if row['status'] != 'verified':
+                groups.setdefault((row['cmd'], row['status'], row['blocking']), []).append(label)
+        if not item['diffs']:
+            continue
+        clean = False
+        print(f'{label} does NOT match your pareConfig.py / pareNodeList.py:')
+        for key, mine, live in item['diffs']:
+            print(f'    {key:<28} your files: {show_value(key, mine)!s:<24} the node runs: {show_value(key, live)}')
+            print(f'      -> {hint_for(key, mine, live)}')
+    shown = set()
+    for (cmd, status, blocking), nodes in sorted(groups.items()):
+        blocked = blocking and not accept_renames
+        clean = clean and not blocked
+        where = f'all {len(items)} nodes' if len(nodes) == len(items) else ', '.join(nodes)
+        print(f'{"BLOCKED" if blocked else "NOTE   "} {cmd} {RENAME_TEXT[status]} ({where})')
+        if blocked and status in RENAME_FIX and (status, cmd) not in shown:
+            shown.add((status, cmd))
+            print(RENAME_FIX[status].format(cmd=cmd))
     if clean:
         print(f'Compared with the running nodes: all {len(items)} configs match.')
     return clean

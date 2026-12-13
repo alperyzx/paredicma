@@ -851,14 +851,18 @@ PROBED = ('CONFIG', 'FLUSHALL', 'FLUSHDB', 'DEBUG', 'KEYS', 'SHUTDOWN', 'CLUSTER
 # cannot load an AOF that holds the old name, and cannot follow its master (verified on Redis 8.4.8).
 PROPAGATED = ('FLUSHALL', 'FLUSHDB')
 _CMD = re.compile(r'[A-Z][A-Z0-9-]{0,31}')
-_NEW_NAME = re.compile(r'[A-Za-z0-9_]{0,64}')
+# A command's new name may hold any printable ASCII character except space, " and \\ (they would end or escape the
+# quoted value in redis.conf): real names use symbols, the shipped example is "aO**3p**qw". The name is only ever
+# passed as an argument (no shell) or written inside quotes, so those characters are safe.
+_NEW_NAME = re.compile(r'[\x21\x23-\x5b\x5d-\x7e]{0,64}')
 
 
 def valid_rename(cmd, name):
     """(COMMAND, new name) validated; the name may be empty (the command is disabled)."""
     cmd = str(cmd).strip().upper()
     if not _CMD.fullmatch(cmd) or not _NEW_NAME.fullmatch(str(name)):
-        raise RecoverError(f'Invalid rename {cmd}={name}: the new name may use only letters, digits and _ (up to 64).')
+        raise RecoverError(f'Invalid rename {cmd}=...: a name may use printable ASCII characters except space, " and \\ '
+                           '(up to 64).')
     return cmd, str(name)
 
 

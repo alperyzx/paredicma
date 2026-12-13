@@ -260,10 +260,19 @@ class RenamedCommands(unittest.TestCase):
 
     def test_rename_values_are_validated(self):
         self.assertEqual(rec.parse_rename_args(['config=cfgx', 'DEBUG=']), {'CONFIG': 'cfgx', 'DEBUG': ''})
-        for bad in ('FLUSHALL=x"; shutdown', 'FLUSHALL=a b', 'FLUSHALL=ünï', 'x;id=abc', 'FLUSHALL', 'F=' + 'a' * 65):
+        # real names use symbols: the example shipped in pareConfig.py.default is aO**3p**qw
+        self.assertEqual(rec.parse_rename_args(['FLUSHALL=aO**3p**qw', 'FLUSHDB=qw**f0**tU', 'KEYS=a$b!c#d%e']),
+                         {'FLUSHALL': 'aO**3p**qw', 'FLUSHDB': 'qw**f0**tU', 'KEYS': 'a$b!c#d%e'})
+        for bad in ('FLUSHALL=x"; shutdown', 'FLUSHALL=a b', 'FLUSHALL=ünï', 'x;id=abc', 'FLUSHALL', 'F=' + 'a' * 65,
+                    'FLUSHALL=a\\b', 'FLUSHALL=a\nb', 'FLUSHALL=a\tb', 'FLUSHALL=a\x00b'):
             with self.assertRaises(rec.RecoverError, msg=bad):
                 rec.parse_rename_args([bad])
         self.assertEqual(rec.rename_line('flushall', 'xabc_1'), 'rename-command FLUSHALL "xabc_1"')
+        line = rec.rename_line('FLUSHALL', 'aO**3p**qw')
+        self.assertEqual(line, 'rename-command FLUSHALL "aO**3p**qw"')
+        self.assertEqual(rec.parse_renames([line]), {'FLUSHALL': 'aO**3p**qw'})        # survives the round trip
+        text = 'port 7001\n' + line + '\nrename-command FLUSHDB  "qw**f0**tU"\n'          # like the shipped template
+        self.assertEqual(rec.parse_renames(rec.parse_conf(text)[1]), {'FLUSHALL': 'aO**3p**qw', 'FLUSHDB': 'qw**f0**tU'})
         self.assertEqual(rec.parse_renames(['rename-command FLUSHALL "xabc"', 'rename-command DEBUG ""']),
                          {'FLUSHALL': 'xabc', 'DEBUG': ''})
 
@@ -472,6 +481,33 @@ class CommandLine(unittest.TestCase):
             clean = self.cli.print_plan([items[1]])
         self.assertTrue(clean)
         self.assertIn('all 1 configs match', out.getvalue())
+
+    def test_blocked_renames_are_explained_once_with_the_fix(self):
+        import contextlib
+        import io
+        def item(n):
+            return {'number': n, 'node': node(n, '10.0.0.1', 7000 + n), 'text': '', 'diffs': [],
+                    'renames': [{'cmd': 'FLUSHALL', 'name': 'x', 'status': 'change', 'blocking': True},
+                                {'cmd': 'FLUSHDB', 'name': None, 'status': 'reenable', 'blocking': True},
+                                {'cmd': 'DEBUG', 'name': 'y', 'status': 'change', 'blocking': False}]}
+        items = [item(i) for i in range(1, 7)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            clean = self.cli.print_plan(items)
+        text = out.getvalue()
+        self.assertFalse(clean)
+        self.assertEqual(text.count('BLOCKED FLUSHALL'), 1)                           # once, not once per node
+        self.assertIn('(all 6 nodes)', text)
+        self.assertIn("renames --rename FLUSHALL='<the name the nodes use>'", text)    # how to fix it
+        self.assertIn('RANDOM names', text)
+        self.assertIn('rename-command FLUSHDB "<the name the nodes use>"', text)
+        self.assertIn('NOTE    DEBUG', text)                                           # not stored anywhere: only a note
+        self.assertNotIn('BLOCKED DEBUG', text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            clean = self.cli.print_plan(items, accept_renames=True)
+        self.assertTrue(clean)
+        self.assertNotIn('BLOCKED', out.getvalue())
 
     def test_defaults_and_precedence(self):
         args = self.parse('plan')
