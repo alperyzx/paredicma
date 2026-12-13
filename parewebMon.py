@@ -380,7 +380,7 @@ async def refresh_config():
         <head><title>Configuration Refresh Failed</title></head>
         <body>
             <h2>Node Configuration Refresh Failed</h2>
-            <p style='color: red;'>Error: {str(e)}</p>
+            <p style='color: red;'>Error: {sec.safe_error(e)}</p>
         </body>
         </html>
         """
@@ -3604,7 +3604,7 @@ async def manager_node_action(redisNode: str, action: str, confirmed: bool = Fal
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/get-masters/")
 async def get_masters():
@@ -3636,7 +3636,7 @@ async def manager_switch_master_slave(redisNode: str):
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/change-config/", response_class=HTMLResponse)
 @validated(redisNode=sec.valid_node, parameter=sec.valid_config_name, value=_text_up_to(1000, "value"))
@@ -3650,7 +3650,7 @@ async def manager_change_config(redisNode: str, parameter: str, value: str, pers
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/save-config/", response_class=HTMLResponse)
 @validated(redisNode=_node_or_all)
@@ -3664,7 +3664,7 @@ async def manager_save_config(redisNode: str):
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/rolling-restart/", response_class=HTMLResponse)
 @validated(wait_minutes=_int_between(0, 1440, "wait time"))
@@ -3678,7 +3678,7 @@ async def manager_rolling_restart(wait_minutes: int = 0, restart_masters: bool =
         # Wrap the result in a styled container
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/show-log/", response_class=HTMLResponse)
 @validated(redisNode=sec.valid_node, line_count=_int_between(1, 1000, "line count"))
@@ -3701,7 +3701,7 @@ async def manager_show_log(redisNode: str, line_count: int = 50):
         """
         return HTMLResponse(content=result_html)
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error fetching log: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error fetching log: {sec.safe_error(e)}</p></div>')
 
 @app.get("/manager/execute-command/", response_class=HTMLResponse)
 @validated(command=_command_rule, wait_seconds=_int_between(0, 3600, "wait time"))
@@ -3726,7 +3726,7 @@ async def manager_execute_command(command: str, only_masters: bool = False, wait
         """
         return HTMLResponse(content=result_html)
     except Exception as e:
-        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error executing command: {str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error executing command: {sec.safe_error(e)}</p></div>')
 
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
@@ -5372,7 +5372,7 @@ async def view_master_nodes_dropdown():
         options = "".join([f"<option value='{node[0]}'>{node[1]}</option>" for node in master_nodes])
         return options
     except Exception as e:
-        return f"<option value=''>Error: {str(e)}</option>"
+        return f"<option value=''>Error: {sec.safe_error(e)}</option>"
 
 @app.get("/maintain/delete-node/", response_class=HTMLResponse)
 @validated(nodeId=_digits_between(1, 9999, "node number"))
@@ -5418,7 +5418,7 @@ async def delete_node(nodeId: str, confirmed: bool = False):
             except Exception as e:
                 return HTMLResponse(content=f"""
                 <div class="error-message">
-                    <p style='color: red;'>An error occurred while processing node {nodeId}: {str(e)}</p>
+                    <p style='color: red;'>An error occurred while processing node {nodeId}: {sec.safe_error(e)}</p>
                 </div>
                 """)
 
@@ -5438,8 +5438,7 @@ async def delete_node(nodeId: str, confirmed: bool = False):
         return HTMLResponse(content=f"""
         <div class="error-message">
             <h3>Unexpected Error</h3>
-            <p style='color: red;'>An unexpected error occurred: {str(e)}</p>
-            <pre style='background-color: #f8f8f8; padding: 10px; overflow-x: auto; font-size: 12px;'>{trace}</pre>
+            <p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>
         </div>
         """)
 
@@ -5474,8 +5473,8 @@ async def maintain_slot_info():
                         <div class="error-message">
                             <h4>Error Getting Slot Information</h4>
                             <p>Error retrieving slot information from node {nodeIP}:{portNumber}</p>
-                            <p>Error details: {str(e)}</p>
-                            <pre style="font-size: 12px;">{traceback.format_exc()}</pre>
+                            <p>Error details: {sec.safe_error(e)}</p>
+                            <pre style="font-size: 12px;">(details are in the server log)</pre>
                         </div>
                         """)
 
@@ -5492,8 +5491,8 @@ async def maintain_slot_info():
         return HTMLResponse(content=f"""
         <div class="error-message">
             <h4>Unexpected Error</h4>
-            <p>An error occurred while trying to retrieve slot information: {str(e)}</p>
-            <pre style="font-size: 12px;">{traceback.format_exc()}</pre>
+            <p>An error occurred while trying to retrieve slot information: {sec.safe_error(e)}</p>
+            <pre style="font-size: 12px;">(details are in the server log)</pre>
         </div>
         """)
 
@@ -5538,8 +5537,7 @@ async def move_slots(fromNodeID: str, toNodeID: str, numberOfSlots: str):
         return HTMLResponse(content=f"""
         <div class="error-message">
             <h3>Error Moving Slots</h3>
-            <p>An unexpected error occurred: {str(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
+            <p>An unexpected error occurred: {sec.safe_error(e)}</p>
         </div>
         """)
 
@@ -5628,7 +5626,7 @@ async def get_slaves_and_masters():
         
     except Exception as e:
         import traceback
-        return JSONResponse(content={"error": f"Error: {str(e)}"})
+        return JSONResponse(content={"error": f"Error: {sec.safe_error(e)}"})
 
 
 @app.get("/maintain/reassign-slave/", response_class=HTMLResponse)
@@ -5724,8 +5722,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
         return HTMLResponse(content=f"""
         <div class="error-box">
             <h4>Error Reassigning Slave</h4>
-            <p>An unexpected error occurred: {str(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
+            <p>An unexpected error occurred: {sec.safe_error(e)}</p>
         </div>
         """)
 
@@ -5751,7 +5748,7 @@ async def maintain_download_redis(redis_filename: str = Query(..., title="Redis 
         error_html = f"""
         <div class="error-message">
             <p>An unexpected error occurred while trying to initiate the download:</p>
-            <pre>{str(e)}\n{trace}</pre>
+            <pre>{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
@@ -5782,8 +5779,7 @@ async def maintain_upload_redis(upload_file: UploadFile = File(...)):
         <div class="error-message">
             <h4>Upload Error</h4>
             <p>An error occurred while processing your upload:</p>
-            <p>{str(e)}</p>
-            <pre style="font-size: 12px;">{trace}</pre>
+            <p>{sec.safe_error(e)}</p>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
@@ -5795,7 +5791,7 @@ def maintain_compiled_redis_versions():
     try:
         return JSONResponse({'versions': list_compiled_redis_versions_wv()})
     except Exception as e:
-        return JSONResponse({'versions': [], 'error': str(e)})
+        return JSONResponse({'versions': [], 'error': sec.safe_error(e)})
 
 
 @app.get("/maintain/modules-check/")
@@ -5814,7 +5810,7 @@ def maintain_modules_check(redis_version: Optional[str] = None, scope: str = "al
         return JSONResponse(check_redis_modules_wv(redis_version, with_modules=modules, include_remote=(scope != "local")))
     except Exception as e:
         return JSONResponse({'supported': True, 'ok': False,
-                             'servers': [{'server': 'check failed', 'ok': False, 'message': str(e),
+                             'servers': [{'server': 'check failed', 'ok': False, 'message': sec.safe_error(e),
                                           'missing': [], 'warnings': []}]})
 
 
@@ -5841,7 +5837,7 @@ async def maintain_extract_compile_redis(
         <div class="error-message">
             <h4>Processing Error</h4>
             <p>An unexpected error occurred while trying to extract and compile Redis:</p>
-            <pre style="font-size: 12px;">{str(e)}\n{trace}</pre>
+            <pre style="font-size: 12px;">{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
@@ -5869,7 +5865,7 @@ async def maintain_copy_redis_binaries(
         <div class="error-message">
             <h4>Processing Error</h4>
             <p>An unexpected error occurred while trying to copy Redis binary:</p>
-            <pre style="font-size: 12px;">{str(e)}\n{trace}</pre>
+            <pre style="font-size: 12px;">{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html, status_code=500)
@@ -5932,7 +5928,7 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
         <div class="error-message">
             <h4>Error Restarting Slave Nodes</h4>
             <p>An unexpected error occurred:</p>
-            <pre style="font-size: 12px;">{str(e)}\n{trace}</pre>
+            <pre style="font-size: 12px;">{sec.safe_error(e)}</pre>
         </div>
         """
         return HTMLResponse(content=error_html)
@@ -5957,7 +5953,7 @@ async def update_redis_config(redis_version: str):
         result = update_redis_config_wv(redis_version)
         return HTMLResponse(content=result)
     except Exception as e:
-        return HTMLResponse(content=f'<div class="error-message"><h4>Error</h4><p>{str(e)}</p></div>')
+        return HTMLResponse(content=f'<div class="error-message"><h4>Error</h4><p>{sec.safe_error(e)}</p></div>')
 
 
 @app.get("/maintain/get-redis-version/", response_class=HTMLResponse)
@@ -5969,7 +5965,7 @@ async def get_redis_version():
         from pareConfig import redisVersion
         return HTMLResponse(content=redisVersion)
     except Exception as e:
-        return HTMLResponse(content=f"Error: {str(e)}")
+        return HTMLResponse(content=f"Error: {sec.safe_error(e)}")
 
 
 @app.get("/maintain/redis-version-control/", response_class=HTMLResponse)
@@ -5989,8 +5985,7 @@ async def redis_version_control():
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to retrieve Redis version information: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to retrieve Redis version information: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6853,8 +6848,7 @@ async def maker_check_status():
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to check cluster status: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to check cluster status: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6876,8 +6870,7 @@ async def maker_validate_nodes():
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to validate nodes: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to validate nodes: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6900,8 +6893,7 @@ async def maker_preview(replication_number: int = 1):
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to generate preview: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to generate preview: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -6930,8 +6922,7 @@ async def maker_create_cluster(
             content=f"""
             <div class="error-message">
                 <h4>Error</h4>
-                <p>Failed to create cluster: {str(e)}</p>
-                <pre>{trace}</pre>
+                <p>Failed to create cluster: {sec.safe_error(e)}</p>
             </div>
             """
         )
@@ -7054,7 +7045,7 @@ async def ai_cluster_health(thinking: bool = False):
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
         return HTMLResponse(
-            content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>'
+            content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>'
         )
 
 
@@ -7072,7 +7063,7 @@ async def ai_log_analysis(redisNode: str, line_count: int = 200, thinking: bool 
         return HTMLResponse(content=f'<div class="response-container">{result}</div>')
     except Exception as e:
         return HTMLResponse(
-            content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>'
+            content=f'<div class="response-container error-message"><p>Error: {sec.safe_error(e)}</p></div>'
         )
 
 

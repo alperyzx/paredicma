@@ -2254,19 +2254,23 @@ def download_redis_version_wv(redis_filename: str):
     Returns:
         An HTML string indicating the result of the download attempt.
     """
+    try:
+        redis_filename = sec.valid_download_name(redis_filename)
+    except sec.InputError as e:
+        return f"<div class=\"error-message\"><p>{sec.esc(e)}</p></div>"
     base_url = "https://download.redis.io/releases/"
     download_url = f"{base_url}{redis_filename}"
     # Tarballs are kept under redisBinaryBase, not in the working directory
     download_dir = redisTarballDir().rstrip('/')
     os.makedirs(download_dir, exist_ok=True)
-    download_path = os.path.join(download_dir, redis_filename)
+    download_path = sec.safe_join(download_dir, redis_filename)
 
     # First check if the file already exists (tarball directory, or the working directory for older downloads)
     existing_path = findRedisTarball(redis_filename)
     if existing_path:
         return f"""
         <div class="warning-message" id="file-exists-message">
-            <p>File '{redis_filename}' already exists in '{os.path.dirname(existing_path)}'!</p>
+            <p>File '{sec.esc(redis_filename)}' already exists in '{sec.esc(os.path.dirname(existing_path))}'!</p>
             <p>You can use the existing file for extraction and compilation.</p>
         </div>
         """
@@ -2284,14 +2288,14 @@ def download_redis_version_wv(redis_filename: str):
         print(f"Checking availability: {download_url}")
         check_process = subprocess.run(check_command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, check=False)
         if check_process.returncode != 0:
-            error_message = f"File not found at {download_url} or network error."
+            error_message = f"File not found at {sec.esc(download_url)} or network error."
             if "404 Not Found" in check_process.stderr:
-                error_message = f"Error: Release file '{redis_filename}' not found on redis.io. Please check the version."
+                error_message = f"Error: Release file '{sec.esc(redis_filename)}' not found on redis.io. Please check the version."
             return f"""
             <div class="error-message">
                 <p>Download Check Failed:</p>
                 <p>{error_message}</p>
-                <pre>{check_process.stderr}</pre>
+                <pre>{sec.esc(check_process.stderr)}</pre>
             </div>
             """
 
@@ -2303,15 +2307,15 @@ def download_redis_version_wv(redis_filename: str):
         if os.path.exists(download_path):
             return f"""
             <div class="success-message">
-                <p>Successfully downloaded '{redis_filename}' to '{download_dir}'.</p>
+                <p>Successfully downloaded '{sec.esc(redis_filename)}' to '{sec.esc(download_dir)}'.</p>
             </div>
             """
         else:
             # This case might occur if wget succeeded (returncode 0) but the file isn't there.
             return f"""
             <div class="error-message">
-                <p>Download command executed but file not found at '{download_path}'.</p>
-                <pre>Wget stdout: {download_process.stdout}\nWget stderr: {download_process.stderr}</pre>
+                <p>Download command executed but file not found at '{sec.esc(download_path)}'.</p>
+                <pre>Wget stdout: {sec.esc(download_process.stdout)}\nWget stderr: {sec.esc(download_process.stderr)}</pre>
             </div>
             """
 
@@ -2319,8 +2323,8 @@ def download_redis_version_wv(redis_filename: str):
         # Handle cases where wget fails (e.g., network issues during download)
         return f"""
         <div class="error-message">
-            <p>Error downloading '{redis_filename}':</p>
-            <pre>{e.stderr}</pre>
+            <p>Error downloading '{sec.esc(redis_filename)}':</p>
+            <pre>{sec.esc(e.stderr)}</pre>
         </div>
         """
     except FileNotFoundError:
@@ -2330,11 +2334,10 @@ def download_redis_version_wv(redis_filename: str):
         </div>
         """
     except Exception as e:
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <p>An unexpected error occurred during download:</p>
-            <pre>{sec.safe_error(e)}\n{trace}</pre>
+            <pre>{sec.safe_error(e)}</pre>
         </div>
         """
 
@@ -2353,8 +2356,9 @@ def upload_redis_version_wv(upload_file, filename):
     """
     try:
         # Validate filename format
-        import re
-        if not re.match(r'^redis-\d+\.\d+\.\d+\.tar\.gz$', filename):
+        try:
+            filename = sec.valid_tarball(filename)
+        except sec.InputError:
             return """
             <div class="error-message">
                 <p>Invalid Redis package filename format.</p>
@@ -2365,13 +2369,13 @@ def upload_redis_version_wv(upload_file, filename):
         # Tarballs are kept under redisBinaryBase, not in the working directory
         download_dir = redisTarballDir().rstrip('/')
         os.makedirs(download_dir, exist_ok=True)
-        file_path = os.path.join(download_dir, filename)
+        file_path = sec.safe_join(download_dir, filename)
 
         # Check if file already exists (tarball directory, or the working directory for older uploads)
         if findRedisTarball(filename):
             return f"""
             <div class="warning-message" id="file-exists-message">
-                <p>File {filename} already exists!</p>
+                <p>File {sec.esc(filename)} already exists!</p>
                 <p>You can use the existing file for extraction and compilation.</p>
             </div>
             """
@@ -2383,18 +2387,15 @@ def upload_redis_version_wv(upload_file, filename):
         # Return success message
         return f"""
         <div class="success-message">
-            <p>Successfully uploaded {filename}</p>
+            <p>Successfully uploaded {sec.esc(filename)}</p>
             <p>The file is ready for extraction and compilation.</p>
         </div>
         """
 
     except Exception as e:
-        import traceback
-        trace = traceback.format_exc()
         return f"""
         <div class="error-message">
             <p>Error uploading file: {sec.safe_error(e)}</p>
-            <pre>{trace}</pre>
         </div>
         """
 

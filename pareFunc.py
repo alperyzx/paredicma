@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import contextlib
 import shlex
+import re
 
 
 def _collect_missing_tools(command_list):
@@ -2236,6 +2237,8 @@ def findRedisTarball(name):
     directory (tarballs that were placed there by hand keep working). `name` may also be a path.
     """
     base = os.path.basename(str(name))
+    if not re.fullmatch(r'redis-[0-9][A-Za-z0-9._-]{0,48}\.tar\.gz', base):
+        return None    # only real Redis release file names are ever looked up
     for candidate in (os.path.join(redisTarballDir(), base), str(name), base):
         if candidate and os.path.isfile(candidate):
             return os.path.abspath(candidate)
