@@ -707,7 +707,7 @@ def node_action_wv(redisNode, action, confirmed=False):
             sleep(5)  # Give node time to start/stop
             final_ping_status = pingredisNode(nodeIP, portNumber)
 
-            result_message = f"Action '{action}' completed for node {redisNode}."
+            result_message = f"Action '{sec.esc(action)}' completed for node {sec.esc(redisNode)}."
             # Create the status span separately
             status_span = ""
             if action_lower == 'start' or action_lower == 'restart':
@@ -2031,14 +2031,14 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 if fromNodeID_str not in nodes_output:
                     return f"""
                     <div class="error-message">
-                        <p>Source node ID '{fromNodeID_str}' not found in the cluster.</p>
+                        <p>Source node ID '{sec.esc(fromNodeID_str)}' not found in the cluster.</p>
                         <p>Please verify the node ID and try again.</p>
                     </div>
                     """
                 if toNodeID_str not in nodes_output:
                     return f"""
                     <div class="error-message">
-                        <p>Destination node ID '{toNodeID_str}' not found in the cluster.</p>
+                        <p>Destination node ID '{sec.esc(toNodeID_str)}' not found in the cluster.</p>
                         <p>Please verify the node ID and try again.</p>
                     </div>
                     """
@@ -2051,7 +2051,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 """
 
             # Execute reshardCluster function
-            log_messages.append(f"Starting slot migration: Moving {numberOfSlots} slots from node {fromNodeID_str} to node {toNodeID_str}")
+            log_messages.append(f"Starting slot migration: Moving {sec.esc(numberOfSlots)} slots from node {sec.esc(fromNodeID_str)} to node {sec.esc(toNodeID_str)}")
 
             # Call the existing reshardCluster function
             result = reshardCluster(nodeNumber, fromNodeID_str, toNodeID_str, numberOfSlots)
@@ -2064,7 +2064,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 return f"""
                 <div class="response-container">
                     <h3>Slot Migration Complete</h3>
-                    <p style="color: green;">Successfully moved {sec.esc(numberOfSlots)} slots from node {fromNodeID_str} to node {toNodeID_str}</p>
+                    <p style="color: green;">Successfully moved {sec.esc(numberOfSlots)} slots from node {sec.esc(fromNodeID_str)} to node {sec.esc(toNodeID_str)}</p>
                     <div class="log-section">
                         <h4>Operation Log:</h4>
                         <pre style="padding: 10px; border-radius: 5px; overflow-x: auto;">{log_output}</pre>
@@ -2079,7 +2079,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
                 return f"""
                 <div class="error-message">
                     <h3>Slot Migration Failed</h3>
-                    <p>Failed to move {sec.esc(numberOfSlots)} slots from node {fromNodeID_str} to node {toNodeID_str}</p>
+                    <p>Failed to move {sec.esc(numberOfSlots)} slots from node {sec.esc(fromNodeID_str)} to node {sec.esc(toNodeID_str)}</p>
                     <div class="log-section">
                         <h4>Error Log:</h4>
                         <pre style="padding: 10px; border-radius: 5px; overflow-x: auto;">{log_output}</pre>
@@ -2420,18 +2420,18 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
         # Extract and compile in a temporary build area, then copy the result to redisBinaryBase.
         # The working directory stays clean.
         import html as _html
-        logWrite(pareLogFile, f"Compiling Redis {redis_version} from {tar_path} (temporary build area)...")
+        logWrite(pareLogFile, f"Compiling Redis {sec.esc(redis_version)} from {sec.esc(tar_path)} (temporary build area)...")
         result = buildAndPublishRedis(tar_path, redis_version, with_modules)
         target_dir = result['target'].rstrip('/')
 
         if not result['ok']:
-            logWrite(pareLogFile, f"Redis {redis_version}: {result['message']}")
+            logWrite(pareLogFile, f"Redis {sec.esc(redis_version)}: {result['message']}")
             details = _html.escape(result['output'][-6000:])
             if result['step'] == 'copy':
                 return f"""
                 <div class="warning-message">
                     <h4 style="color: orange; font-weight: bold;">Compilation Successful, But Copy Failed</h4>
-                    <p>Redis {sec.esc(redis_version)} compiled successfully, but failed to copy to {target_dir}. Error output:</p>
+                    <p>Redis {sec.esc(redis_version)} compiled successfully, but failed to copy to {sec.esc(target_dir)}. Error output:</p>
                     <pre style="padding: 10px; border-left: 4px solid orange;">{details}</pre>
                 </div>
                 """
@@ -2444,16 +2444,16 @@ def extract_compile_redis_wv(redis_tarfile, with_modules=False):
             </div>
             """
 
-        logWrite(pareLogFile, f"Redis {redis_version} compiled successfully and copied to {target_dir}")
+        logWrite(pareLogFile, f"Redis {sec.esc(redis_version)} compiled successfully and copied to {sec.esc(target_dir)}")
         return f"""
         <div class="success-message">
             <h4 style="color: green; font-weight: bold;">Redis {sec.esc(redis_version)} Compiled Successfully</h4>
             <p style="color: green;">Redis version {sec.esc(redis_version)} has been extracted and compiled successfully.</p>
             <div class="code-output" style="padding: 10px; border-left: 4px solid green;">
-                <p>✓ Package: {tar_path}</p>
+                <p>✓ Package: {sec.esc(tar_path)}</p>
                 <p>✓ Compiled in a temporary build area (removed afterwards)</p>
-                <p>✓ Copied to: {target_dir}</p>
-                <p>✓ Binary location: {target_dir}/src/</p>
+                <p>✓ Copied to: {sec.esc(target_dir)}</p>
+                <p>✓ Binary location: {sec.esc(target_dir)}/src/</p>
             </div>
         </div>
         """
@@ -2709,8 +2709,8 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
             """
 
         # Construct source directory path
-        source_dir = sec.path_inside(redisBinaryBase, f'redis-{redis_version}') + '/'
-        tar_file = f"redis-{redis_version}.tar.gz"
+        source_dir = sec.path_inside(redisBinaryBase, f'redis-{sec.esc(redis_version)}') + '/'
+        tar_file = f"redis-{sec.esc(redis_version)}.tar.gz"
 
         # Copying needs the compiled binary tree on this server.
         if mode == 'copy' and not os.path.exists(source_dir):
@@ -2794,7 +2794,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
                 # A binary compiled here only runs on a server with the same OS and CPU
                 platform_problem = platform_copy_problem_wv(server_ip, local_platform, remote_platform)
                 if platform_problem:
-                    results.append(f"<p style='color: red;'>❌ {platform_problem}</p>")
+                    results.append(f"<p style='color: red;'>❌ {sec.esc(platform_problem)}</p>")
                     failed_copies += 1
                     continue
 
@@ -2804,12 +2804,12 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
                 copy_result = copy_redis_binary_remote_wv(server_ip, redis_version, source_dir)
 
                 if copy_result['success']:
-                    results.append(f"<p style='color: green;'>✅ {copy_result['message']}</p>")
+                    results.append(f"<p style='color: green;'>✅ {sec.esc(copy_result['message'])}</p>")
                     successful_copies += 1
                     remote_copied += 1
                     deployed_servers.append(server_ip)
                 else:
-                    results.append(f"<p style='color: red;'>❌ {copy_result['message']}</p>")
+                    results.append(f"<p style='color: red;'>❌ {sec.esc(copy_result['message'])}</p>")
                     failed_copies += 1
 
         # Start the nodes on each deployed server, as cluster creation would.
@@ -3200,7 +3200,7 @@ def redisNodesVersionControl_wv():
                 <p class="{'warning-text' if inconsistent_versions else ''}">
                     {("⚠️ Inconsistent versions detected, restart node(s) to fix" if inconsistent_versions else "✓ All nodes running configured version")}
                 </p>
-                {f'<p class="warning-text">⏳ Restart in progress for <strong>{restart_node}</strong>. Please wait for the result before starting another restart.</p>' if restart_in_progress else ''}
+                {f'<p class="warning-text">⏳ Restart in progress for <strong>{sec.esc(restart_node)}</strong>. Please wait for the result before starting another restart.</p>' if restart_in_progress else ''}
             </div>
             
             <table class="version-table">
@@ -3773,7 +3773,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
 
     # Use specified version or fall back to configured version
     selected_version = redis_version if redis_version else redisVersion
-    selected_tar_file = f"redis-{selected_version}.tar.gz"
+    selected_tar_file = f"redis-{sec.esc(selected_version)}.tar.gz"
     with_modules = resolve_with_modules_wv(selected_version, with_modules)
 
     try:
@@ -3881,20 +3881,20 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                 # Resume: reuse a local build that already runs instead of recompiling
                 # (a build without modules is not reused when modules were asked for)
                 local_build_ready = (
-                    redis_binary_runs_wv(pareServerIp, f"{redisBinaryBase}redis-{selected_version}/src/redis-server", selected_version)
+                    redis_binary_runs_wv(pareServerIp, f"{redisBinaryBase}redis-{sec.esc(selected_version)}/src/redis-server", selected_version)
                     and (not with_modules or redisBuiltWithModules(selected_version)))
 
                 if local_build_ready:
                     steps_html.append(f"""
                     <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                        ✓ Step 2: Redis {selected_version} is already built locally (skipping compile)
+                        ✓ Step 2: Redis {sec.esc(selected_version)} is already built locally (skipping compile)
                     </div>
                     """)
                     compile_result = {'success': True, 'message': 'Already built'}
                 else:
                     steps_html.append(f"""
                     <div class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #17a2b8;">
-                        <strong>Step 2:</strong> Compiling Redis {selected_version}...
+                        <strong>Step 2:</strong> Compiling Redis {sec.esc(selected_version)}...
                     </div>
                     """)
                     compile_result = compile_redis_wv(selected_tar_file, selected_version, with_modules)
@@ -3903,7 +3903,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                     if not local_build_ready:
                         steps_html.append(f"""
                         <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                            ✓ Redis {selected_version} compiled successfully (local)
+                            ✓ Redis {sec.esc(selected_version)} compiled successfully (local)
                         </div>
                         """)
 
@@ -3922,7 +3922,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         local_copy = copy_redis_binary_local_wv(selected_version, redisBuiltTree(selected_version))
                         if not local_copy['success']:
                             local_copy_failed = True
-                            errors.append(f"Local binary copy failed on {server}: {local_copy['message']}")
+                            errors.append(f"Local binary copy failed on {sec.esc(server)}: {sec.esc(local_copy['message'])}")
 
                     if local_servers and not local_copy_failed:
                         steps_html.append(f"""
@@ -3941,13 +3941,13 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
 
                         local_platform = serverPlatform(None)
                         for remote_server in remote_servers:
-                            remote_binary = f"{redisBinaryBase}redis-{selected_version}/src/redis-server"
+                            remote_binary = f"{redisBinaryBase}redis-{sec.esc(selected_version)}/src/redis-server"
 
                             # Resume: skip servers that already run this version
                             if redis_binary_runs_wv(remote_server, remote_binary, selected_version):
                                 steps_html.append(f"""
                                 <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                                    ✓ Redis {selected_version} already runs on {remote_server} (skipped)
+                                    ✓ Redis {sec.esc(selected_version)} already runs on {sec.esc(remote_server)} (skipped)
                                 </div>
                                 """)
                                 continue
@@ -3968,14 +3968,14 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                             if remote_result['success']:
                                 steps_html.append(f"""
                                 <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                                    ✓ {remote_result['message']}
+                                    ✓ {sec.esc(remote_result['message'])}
                                 </div>
                                 """)
                             else:
-                                errors.append(f"Remote setup failed on {remote_server}: {remote_result.get('message', 'Unknown error')}")
+                                errors.append(f"Remote setup failed on {sec.esc(remote_server)}: {remote_result.get('message', 'Unknown error')}")
                                 steps_html.append(f"""
                                 <div class="step error" style="padding: 10px; margin: 5px 0; border-left: 4px solid #dc3545;">
-                                    ❌ Failed on {remote_server}: {remote_result.get('message', 'Unknown error')}
+                                    ❌ Failed on {sec.esc(remote_server)}: {remote_result.get('message', 'Unknown error')}
                                 </div>
                                 """)
                 else:
@@ -4024,7 +4024,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         break
                 
                 if not_responding:
-                    failed_list = ', '.join(f'{ip}:{port}' for ip, port in not_responding)
+                    failed_list = ', '.join(f'{sec.esc(ip)}:{sec.esc(port)}' for ip, port in not_responding)
                     errors.append(f"Redis nodes not responding: {failed_list}. Check the binary and logs on those servers, then click Create Cluster again.")
                     steps_html.append(f"""
                     <div class="step error" style="padding: 10px; margin: 5px 0; border-left: 4px solid #dc3545;">
@@ -4069,7 +4069,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                     for ip, port in active_addresses:
                         is_empty, reason = redis_node_empty_wv(ip, port, selected_version)
                         if not is_empty:
-                            not_empty.append(f"{ip}:{port} {reason}")
+                            not_empty.append(f"{sec.esc(ip)}:{sec.esc(port)} {sec.esc(reason)}")
 
                     if not_empty:
                         errors.append("Nodes not empty, cluster cannot be created: " + '; '.join(not_empty) + '. Clear those data directories, then click Create Cluster again.')
@@ -4132,7 +4132,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                             <li>Active Nodes: {len(active_nodes)}</li>
                             <li>Unique Servers: {len(unique_servers)}</li>
                             <li>Replication Factor: {sec.esc(replication_number)}</li>
-                            <li>Redis Version: {selected_version}</li>
+                            <li>Redis Version: {sec.esc(selected_version)}</li>
                             <li>Marker File: paredicma.done created</li>
                         </ul>
                     </div>
@@ -4688,9 +4688,9 @@ def ai_cluster_health_wv(thinking: bool = False) -> str:
         html += "<h4>AI Health Assessment</h4>"
         html += (
             '<div class="ai-result-box ai-result-' + level + '">'
-            + analysis + '</div>'
+            + sec.esc(analysis) + '</div>'
         )
-        html += '<p class="ai-model-note">Model: ' + model_used + '</p>'
+        html += '<p class="ai-model-note">Model: ' + sec.esc(model_used) + '</p>'
         html += "</div>"
         return html
 
@@ -4712,7 +4712,7 @@ def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = F
         result = analyze_logs(nodes, line_count, thinking=thinking)
 
         if result.get("error"):
-            return '<div class="error-box"><strong>Error reading logs:</strong> ' + result["error"] + '</div>'
+            return '<div class="error-box"><strong>Error reading logs:</strong> ' + sec.esc(result["error"]) + '</div>'
 
         analysis = result.get("analysis", "No analysis returned.")
         model_used = result.get("model", "unknown")
@@ -4730,7 +4730,7 @@ def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = F
         html += "<h4>AI Log Analysis</h4>"
         html += (
             '<p class="ai-node-note">Analyzed ' + str(result.get("log_lines", 0)) + ' merged log lines '
-            + 'from ' + str(len(analyzed_nodes)) + ' node(s): ' + ', '.join(analyzed_nodes) + '</p>'
+            + 'from ' + str(len(analyzed_nodes)) + ' node(s): ' + ', '.join(sec.esc(n) for n in analyzed_nodes) + '</p>'
         )
         if result.get("lines_clamped"):
             html += (
@@ -4743,12 +4743,12 @@ def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = F
                 + ' earlier lines were left out.</p>'
             )
         for node_error in result.get("node_errors", []):
-            html += '<p class="ai-node-note" style="color:#b35900;">' + node_error + '</p>'
+            html += '<p class="ai-node-note" style="color:#b35900;">' + sec.esc(node_error) + '</p>'
         html += (
             '<div class="ai-result-box ai-result-' + level + '">'
-            + analysis + '</div>'
+            + sec.esc(analysis) + '</div>'
         )
-        html += '<p class="ai-model-note">Model: ' + model_used + '</p>'
+        html += '<p class="ai-model-note">Model: ' + sec.esc(model_used) + '</p>'
         html += "</div>"
         return html
 

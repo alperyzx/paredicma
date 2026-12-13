@@ -201,7 +201,7 @@ def path_inside(base, relative, what='path'):
     """
     base_norm = os.path.normpath(str(base))
     full = os.path.normpath(os.path.join(base_norm, str(relative)))
-    if full != base_norm and not full.startswith(base_norm + os.sep):
+    if not full.startswith(base_norm + os.sep):       # base itself is rejected too: callers always want something below it
         raise InputError(f'Invalid {what}.')
     return full
 
