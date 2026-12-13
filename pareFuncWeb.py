@@ -3978,6 +3978,8 @@ def create_cluster_wv(replication_number, skip_start=False, redis_version=None):
                 """
             
             # Add log messages if any
+            # the redis-cli transcript is shown in its own block under the step, so it is not repeated here
+            log_messages = [m for m in log_messages if not str(m).startswith(CLUSTER_OUTPUT_LOG_PREFIX)]
             if log_messages:
                 result_html += f"""
                 <div class="log-messages" style="margin-top: 15px;">
@@ -4302,6 +4304,9 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
         }
 
 
+CLUSTER_OUTPUT_LOG_PREFIX = ':: redis-cli --cluster create output:'
+
+
 def redis_cli_output_html_wv(output):
     """The redis-cli transcript (colour codes removed, password hidden, escaped) in a collapsible block."""
     text = re.sub(r'\x1b\[[0-9;]*m', '', str(output or '')).strip()
@@ -4348,7 +4353,7 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
         # Execute cluster creation
         status, output = runArgs(cluster_args)
         # The transcript (CLUSTER MEET, slot allocation, replicas) belongs in the log as well
-        logWrite(pareLogFile, ':: redis-cli --cluster create output:\n' + sec.redact(re.sub(r'\x1b\[[0-9;]*m', '', output)))
+        logWrite(pareLogFile, CLUSTER_OUTPUT_LOG_PREFIX + '\n' + sec.redact(re.sub(r'\x1b\[[0-9;]*m', '', output)))
 
         # Check for success indicators
         if status == 0 and ('[OK]' in output or 'All 16384 slots covered' in output):
