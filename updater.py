@@ -167,7 +167,7 @@ class ParedicmaUpdater:
         for project_file in self.project_dir.rglob("*"):
             if project_file.is_file():
                 # Skip certain directories
-                if any(part in project_file.parts for part in ['__pycache__', '.git', '.venv', 'docs', '.vscode']):
+                if any(part in project_file.parts for part in ['__pycache__', '.git', '.venv', 'docs', '.vscode', 'recovery']):
                     continue
                 
                 rel_path = project_file.relative_to(self.project_dir)
