@@ -118,6 +118,15 @@ def down(fn):
         setall('pingredisNode', lambda ip, port: True)
 
 
+def pinned(fn):
+    """Run fn with CPU pinning (numactl) switched on."""
+    setall('dedicateCore', True)
+    try:
+        return fn()
+    finally:
+        setall('dedicateCore', False)
+
+
 def scenarios():
     S = {}
     S['clusterCheck'] = lambda: pf.clusterCheck(1)
@@ -140,6 +149,8 @@ def scenarios():
     S['start local cores'] = lambda: down(lambda: pf.startNode(LOCAL, '1', '7001', '1,2', '8.0.2'))
     S['start local plain'] = lambda: down(lambda: pf.startNode(LOCAL, '1', '7001', '', '8.0.2'))
     S['start remote cores'] = lambda: down(lambda: pf.startNode(REMOTE, '2', '7002', '3', '8.0.2'))
+    S['start local pinned'] = lambda: pinned(lambda: down(lambda: pf.startNode(LOCAL, '1', '7001', '1,2', '8.0.2')))
+    S['start remote pinned'] = lambda: pinned(lambda: down(lambda: pf.startNode(REMOTE, '2', '7002', '3', '8.0.2')))
     S['start remote plain'] = lambda: down(lambda: pf.startNode(REMOTE, '2', '7002', '', '8.0.2'))
     S['kill local'] = lambda: pf.kill_node_non_interactive(LOCAL, '1', '7001')
     S['kill remote'] = lambda: pf.kill_node_non_interactive(REMOTE, '2', '7002')

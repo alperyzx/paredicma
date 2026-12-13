@@ -323,6 +323,14 @@
   "cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
  ],
+ "start local pinned [pwd off]": [
+  "cd /opt/data/;numactl --physcpubind=1,2 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
+ "start local pinned [pwd on]": [
+  "cd /opt/data/;numactl --physcpubind=1,2 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
+  "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
+ ],
  "start local plain [pwd off]": [
   "cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node1/redisN1_P7001.conf",
   "/opt/redis/src/redis-cli -h 10.9.0.1 -p 7001 --no-auth-warning -a secret123  ping "
@@ -337,6 +345,14 @@
  ],
  "start remote cores [pwd on]": [
   "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;/opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote pinned [pwd off]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;numactl --physcpubind=3 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
+ ],
+ "start remote pinned [pwd on]": [
+  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"cd /opt/data/;numactl --physcpubind=3 --localalloc /opt/rbase/redis-8.0.2/src/redis-server /opt/conf/node2/redisN2_P7002.conf\"",
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  ping "
  ],
  "start remote plain [pwd off]": [
