@@ -259,14 +259,12 @@ def derive_settings(discovery, ssh_user, password, project=None, manager_ip=None
     first = readable[0]
     cfg, info = first['config'], first['info']
 
-    # 'dir' and 'config_file' are reported with symlinks resolved (/tmp -> /private/tmp, a linked /data ...), while
-    # cluster-config-file, logfile and pidfile are reported as configured. Prefer the configured spelling.
+    # 'dir' is what the node really uses: Redis reports it with symlinks resolved (a linked /data shows as its target),
+    # so it is written as is and plan can compare it exactly. cluster-config-file, logfile and pidfile are reported
+    # as configured, and keep their spelling.
     cluster_file = _CLUSTER_FILE.fullmatch(cfg.get('cluster-config-file', ''))
     conf_dir = (cluster_file or _CONFIG_FILE.fullmatch(info['config_file'])).group('confdir')
     data_dir = _abs_path(cfg['dir'], 'dir').rstrip('/') + '/'      # CONFIG GET dir has no trailing slash
-    unresolved = _dir_of(conf_dir.rstrip('/'))                     # <data dir>/conf/ -> <data dir>/
-    if unresolved != data_dir and os.path.basename(unresolved.rstrip('/')) == os.path.basename(data_dir.rstrip('/')):
-        data_dir = unresolved
     log_dir = _dir_of(_abs_path(cfg.get('logfile', ''), 'logfile', data_dir)) if cfg.get('logfile') else data_dir
     pid_dir = _dir_of(_abs_path(cfg.get('pidfile', ''), 'pidfile', data_dir)) if cfg.get('pidfile') else '/var/run/'
     sock_dir = _dir_of(_abs_path(cfg.get('unixsocket', ''), 'unixsocket', data_dir)) if cfg.get('unixsocket') else '/tmp/'

@@ -417,13 +417,16 @@ class Generate(unittest.TestCase):
         exec(rec.render_node_list(s['pareNodes']), nodes_ns)
         self.assertEqual(nodes_ns['pareNodes'], s['pareNodes'])
 
-    def test_symlinked_paths_use_the_configured_spelling(self):
-        # Redis reports dir and config_file with symlinks resolved (/data -> /mnt/disk1/data)
+    def test_dir_is_the_real_path_and_the_rest_keeps_its_configured_spelling(self):
+        # /data is a symlink to /mnt/disk1/data: Redis reports dir resolved, cluster-config-file as configured
         n = node(1, '10.0.0.1', 7001, dir='/mnt/disk1/data/alper/projects/demo')
         n['info']['config_file'] = '/mnt/disk1/data/alper/projects/demo/conf/node1/redisN1_P7001.conf'
         s = rec.derive_settings(discovery(n), 'alper', '')
-        self.assertEqual(s['redisDataDir'], '/data/alper/projects/demo/')
+        self.assertEqual(s['redisDataDir'], '/mnt/disk1/data/alper/projects/demo/')
         self.assertEqual(s['redisConfigDir'], '/data/alper/projects/demo/conf/')
+        self.assertEqual(s['redisLogDir'], '/data/alper/projects/demo/log/')
+        text = 'dir "%s"\n' % s['redisDataDir']
+        self.assertEqual(rec.compare_with_live(text, {'dir': n['config']['dir']}), [])      # so plan matches exactly
 
     def test_gap_becomes_inactive_placeholder(self):
         s = rec.derive_settings(discovery(node(1, '10.0.0.1', 7001), node(3, '10.0.0.2', 7001)), 'alper', '')
