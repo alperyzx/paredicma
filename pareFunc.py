@@ -2000,7 +2000,7 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                         bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR starting redis node ' + nodeNumber + ': ' + startOutput + bcolors.ENDC)
                     print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
             else:
-                start_cmd = [local_binary, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']
+                start_cmd = ['env', local_binary, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']   # env just execs it
                 print(cmdText(start_cmd))  # Print the command for debugging
                 startResult, startOutput = runArgs(start_cmd, cwd=startDir)
 

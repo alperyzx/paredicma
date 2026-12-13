@@ -53,6 +53,8 @@ def normalize(cmd):
             return ['RAW', cmd]
     if words[:1] == ['cd'] and words[2:3] == [';']:
         words = words[3:]                              # 'cd <dir>;prog' became cwd=<dir>
+    if words[:1] == ['env']:
+        words = words[1:]                              # a local start runs 'env <redis-server> <conf>'
     if words[-2:] == ['>', '/dev/null']:
         words = words[:-2]                             # the redirect became stdout=DEVNULL
     if words and words[0] == 'ssh':
