@@ -2766,7 +2766,16 @@ def redisDirMaker(nodeIP, nodeNumber, redis_version=None):
     Returns True if all directories were successfully created, False otherwise.
     """
     directoryDone = True
-    binaryDir = redisBinaryBase + 'redis-' + str(redis_version) + '/' if redis_version else redisBinaryDir
+    if redis_version:
+        try:
+            if not _validRedisVersion(str(redis_version)):
+                raise sec.InputError('Invalid Redis version.')
+            binaryDir = sec.path_inside(redisBinaryBase, 'redis-' + str(redis_version)) + '/'
+        except sec.InputError:
+            logWrite(pareLogFile, bcolors.FAIL + ' ::' + nodeIP + ':: Invalid Redis version, no directories were created' + bcolors.ENDC)
+            return False
+    else:
+        binaryDir = redisBinaryDir
 
     if is_local_server(nodeIP):
         # Local server

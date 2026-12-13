@@ -142,6 +142,9 @@ class ConfigFileWriting(unittest.TestCase):
             self.assertTrue(os.path.isdir(base + 'redis-8.4.1'))
             self.assertFalse(os.path.exists(base + 'redis-9.9.9'))                          # the configured one is left alone
             self.assertTrue(pareFunc.redisDirMaker('127.0.0.1', '1'))                       # default: the configured version
+            for bad in ('../x', '8.4.1/../../y', '/etc'):                                    # never builds a path outside the base
+                self.assertFalse(pareFunc.redisDirMaker('127.0.0.1', '1', bad))
+            self.assertFalse(os.path.exists(os.path.join(self.root, 'x')))
             self.assertTrue(os.path.isdir(base + 'redis-9.9.9'))
         finally:
             for n, v in saved.items():
