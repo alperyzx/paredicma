@@ -3972,14 +3972,14 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                                 </div>
                                 """)
                             else:
-                                errors.append(f"Remote setup failed on {sec.esc(remote_server)}: {remote_result.get('message', 'Unknown error')}")
+                                errors.append(f"Remote setup failed on {sec.esc(remote_server)}: {sec.esc(remote_result.get('message', 'Unknown error'))}")
                                 steps_html.append(f"""
                                 <div class="step error" style="padding: 10px; margin: 5px 0; border-left: 4px solid #dc3545;">
-                                    ❌ Failed on {sec.esc(remote_server)}: {remote_result.get('message', 'Unknown error')}
+                                    ❌ Failed on {sec.esc(remote_server)}: {sec.esc(remote_result.get('message', 'Unknown error'))}
                                 </div>
                                 """)
                 else:
-                    errors.append(f"Compilation failed: {compile_result.get('message', 'Unknown error')}")
+                    errors.append(f"Compilation failed: {sec.esc(compile_result.get('message', 'Unknown error'))}")
             else:
                 steps_html.append("""
                 <div class="step skipped" style="padding: 10px; margin: 5px 0; border-left: 4px solid #6c757d;">
@@ -4102,7 +4102,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                             </div>
                             """)
                         else:
-                            errors.append(f"Cluster creation failed: {cluster_result.get('message', 'Unknown error')}")
+                            errors.append(f"Cluster creation failed: {sec.esc(cluster_result.get('message', 'Unknown error'))}")
             
             # Restore original logWrite
             logWrite = original_logWrite
