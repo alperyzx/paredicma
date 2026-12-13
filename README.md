@@ -42,6 +42,7 @@ You lost the node configuration files and the whole Paredicma directory, but the
     ./pare-recover.py discover --seed 10.0.0.1:7001                   # 1. read the cluster (read-only)
     ./pare-recover.py generate --ssh-user redisuser [--cpu-cores 1,2] # 2. write recovery/pareConfig.py and pareNodeList.py
     # review both files, copy them into the Paredicma directory, and run the next steps from there
+    ./pare-recover.py renames [--rename FLUSHALL=<name>]              # 2b. renamed/disabled commands (only if you use rename-command)
     ./pare-recover.py check --ssh-user redisuser                      # 3. permissions, directories, data files, disk (read-only)
     ./pare-recover.py plan                                            # 4. regenerated configs against the live nodes (read-only)
     ./pare-recover.py apply --ssh-user redisuser                      # 5. install configs, recreate nodes.conf
@@ -53,7 +54,12 @@ You lost the node configuration files and the whole Paredicma directory, but the
 - **`apply` changes files only.** It backs up an existing config (`<file>.bak.<timestamp>`), creates the directories, installs each config with mode 600 and recreates `nodes.conf` with `CLUSTER SAVECONFIG`. It never restarts a node. Nothing is changed unless the pre-flight and the plan are clean. It asks for confirmation (`--yes` skips it).
 - **Standard layout only.** The nodes must have been created by Paredicma (`<redisConfigDir>node<N>/redisN<N>_P<port>.conf`). A node that does not follow it is reported, not guessed.
 - **Ssh logins are kept few:** one probe per server first, so a wrong ssh user or a down server is one failed login, not one per node.
-- **Cannot be read from Redis, so review them in the generated files:** CPU pinning, `rename-command` lines (not supported yet: a regenerated config without them would re-enable the commands on the next restart) and `pareServerIp`.
+- **Cannot be read from Redis, so review them in the generated files:** CPU pinning and `pareServerIp`.
+- **Renamed commands (`rename-command`).** Redis does not show the new names, but it shows whether a standard name still works (`COMMAND INFO <name>` answers only while it does, and executes nothing), so `renames` finds the commands that are renamed or disabled (`CONFIG`, `FLUSHALL`, `FLUSHDB`, `DEBUG`, `KEYS`, `SHUTDOWN`, `CLUSTER`, `REPLICAOF`, `BGREWRITEAOF`, `MONITOR`).
+  - **You know the old names** (client code, a secrets vault): `renames --rename FLUSHALL=<name>`. Each name is verified on every node and written into `redisParameters` of the generated config. `--rename DEBUG=` (empty) keeps a command disabled. If `CONFIG` itself is renamed, pass `discover --rename CONFIG=<name>`.
+  - **You do not know them:** the tool proposes new random names and writes them into the config (`recovery/renames.json` and `pareConfig.py`, mode 600). A new name takes effect only when a node restarts from the config, which `apply` never does.
+  - **Rolling out new names.** `CONFIG`, `DEBUG`, `KEYS` and the like are not stored anywhere: restart the nodes one by one and tell the clients. `FLUSHALL` and `FLUSHDB` are stored in the AOF and sent to replicas under the name used, so a node with another name cannot load that AOF and cannot follow its master (verified on Redis 8.4.8): stop writes, run `BGREWRITEAOF` on every node, wait until `aof_rewrite_in_progress` is 0, then restart **all** nodes together. `plan` blocks a changed or re-enabled `FLUSHALL`/`FLUSHDB` until you pass `--accept-renames`; for the other commands it only notes the change.
+  - A regenerated config without a rename line re-enables the command under its standard name on the next restart, so `plan` reports that too.
 - **Tested** on a 6-node cluster on Ubuntu: all configs deleted, recovered, then every node killed with `kill -9` and started from the restored configs. Node IDs, roles, data and cluster state were intact.
 
 #### Node configuration now pins the data directory

@@ -4,6 +4,7 @@ pare-recover.py - bring a running standalone Redis cluster back under Paredicma 
 
   discover   read-only: ask the cluster what it is (nodes, versions, paths, limits) -> recovery/discovery.json
   generate   write recovery/pareConfig.py and recovery/pareNodeList.py from that, for you to review and copy
+  renames    find commands that are renamed or disabled, verify names you know, propose new ones (read-only)
   check      read-only pre-flight on every node's server (ssh): owner, directories, permissions, data files, disk
   plan       regenerate each node's config with Paredicma's template and compare it with the live node (read-only)
   apply      check + plan, then install the configs (backup, mode 600) and recreate nodes.conf. Never restarts a node.
@@ -32,7 +33,13 @@ def get_password():
 
 def cmd_discover(args):
     host, _, port = args.seed.rpartition(':')
+    known = rec.load_renames(args.dir)
+    given = rec.parse_rename_args(args.rename)
+    known.update({cmd: {'name': name, 'live': True} for cmd, name in given.items()})
+    rec.use_live_names(known)                          # e.g. a renamed CONFIG
     discovery = rec.discover(host, port, get_password(), args.redis_cli)
+    if given:                                           # discovery worked with them, so they are the live names
+        rec.save_renames(known, args.dir)
     path = rec.save_discovery(discovery, args.dir)
     problems, warnings = rec.analyse(discovery)
     print(f'{len(discovery["nodes"])} nodes found through {args.seed}:')
@@ -56,8 +63,10 @@ def cmd_discover(args):
 def cmd_generate(args):
     discovery = rec.load_discovery(args.dir)
     password = get_password()
+    renames = {cmd: e['name'] for cmd, e in rec.load_renames(args.dir).items()}
     settings = rec.derive_settings(discovery, args.ssh_user, password, project=args.project,
-                                   manager_ip=args.manager_ip, web_port=args.web_port, cpu_cores=args.cpu_cores)
+                                   manager_ip=args.manager_ip, web_port=args.web_port, cpu_cores=args.cpu_cores,
+                                   renames=renames)
     default_text = ''
     default_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pareConfig.py.default')
     if os.path.exists(default_path):
@@ -72,8 +81,12 @@ def cmd_generate(args):
     print(f'  project {settings["projectName"]}, redis {settings["redisVersion"]}, {len(settings["pareNodes"])} nodes')
     for text in warnings:
         print('WARNING:', text)
-    print('Not discoverable, please review: CPU pinning (pareNodeList.py), rename-command lines (redisParameters),')
-    print('and pareServerIp (the manager host). Then copy both files into the Paredicma directory.')
+    if renames:
+        print(f'  rename-command lines written from {os.path.join(args.dir, "renames.json")}: {", ".join(sorted(renames))}')
+    else:
+        print('  no rename-command lines: if any command is renamed or disabled, run the "renames" step first.')
+    print('Not discoverable, please review: CPU pinning (pareNodeList.py) and pareServerIp (the manager host).')
+    print('Then copy both files into the Paredicma directory.')
     return 0
 
 
@@ -94,11 +107,20 @@ def load_app():
 def build_plan(args, password):
     render, app_nodes = load_app()
     discovery = rec.load_discovery(args.dir)
+    rec.use_live_names(rec.load_renames(args.dir))
     items = rec.plan(app_nodes, discovery, render, password, args.redis_cli)
     return discovery, items
 
 
-def print_plan(items):
+RENAME_TEXT = {
+    'change': 'is named differently in the config than on the node: the config takes effect at the next restart',
+    'reenable': 'is renamed or disabled on the node, but the config does not rename it: a restart makes it available '
+                'under its standard name',
+    'unchecked': 'cannot be verified against the node',
+}
+
+
+def print_plan(items, accept_renames=False):
     clean = True
     for item in items:
         node = item['node']
@@ -113,14 +135,22 @@ def print_plan(items):
                 if str(regenerated).startswith('(not set'):
                     print(f'      -> the template does not write {key}; add the line "{key} {live}" to redisParameters '
                           'in pareConfig.py, otherwise a restart would load the wrong data files')
-        for line in item['renames']:
-            print('    NOTE: cannot verify against Redis:', line.split(' ')[0], line.split(' ')[1])
+        for row in item['renames']:
+            if row['status'] == 'verified':
+                continue
+            blocked = row['blocking'] and not accept_renames
+            clean = clean and not blocked
+            print(f'    {"BLOCKED" if blocked else "NOTE":<8} {row["cmd"]} {RENAME_TEXT[row["status"]]}')
+            if row['blocking']:
+                print('             FLUSHALL/FLUSHDB are stored in the AOF and sent to replicas under the name used: stop '
+                      'writes, run BGREWRITEAOF on every node, wait for it to finish, then restart ALL nodes together. '
+                      'Then rerun with --accept-renames.')
     return clean
 
 
 def cmd_plan(args):
     _, items = build_plan(args, get_password())
-    clean = print_plan(items)
+    clean = print_plan(items, args.accept_renames)
     print('Plan:', 'every regenerated config matches its node.' if clean else
           'fix pareConfig.py (or the node) until nothing differs, then run apply.')
     return 0 if clean else 1
@@ -130,7 +160,7 @@ def cmd_apply(args):
     from concurrent.futures import ThreadPoolExecutor
     password = get_password()
     discovery, items = build_plan(args, password)
-    if not print_plan(items):                     # needs no ssh, so it goes first
+    if not print_plan(items, args.accept_renames):          # needs no ssh, so it goes first
         print('The regenerated configs differ from the running nodes. Nothing was changed.')
         return 1
     runner = rec.Runner(args.ssh_user, local_hosts=[args.manager_ip] if args.manager_ip else [])
@@ -166,6 +196,54 @@ def cmd_apply(args):
     return 1 if failed else 0
 
 
+def cmd_renames(args):
+    discovery = rec.load_discovery(args.dir)
+    password = get_password()
+    known = rec.load_renames(args.dir)
+    supplied = rec.parse_rename_args(args.rename)
+    detection = rec.detect_renames(discovery, password, args.redis_cli)
+    bad = rec.verify_supplied(discovery, supplied, password, args.redis_cli)
+    if bad:
+        print('These names do not work on the cluster (nothing was saved):')
+        for item in bad:
+            print('  -', item.split('=')[0], 'on', item.rsplit(' on ', 1)[1])
+        return 1
+    commands = {cmd: e for cmd, e in known.items() if cmd in detection and detection[cmd]['missing']}
+    commands.update({cmd: {'name': name, 'live': True} for cmd, name in supplied.items()})
+    proposed = rec.suggest_renames(detection, set(commands))
+    commands.update({cmd: {'name': name, 'live': False} for cmd, name in proposed.items()})
+    rec.save_renames(commands, args.dir)
+    total = len(discovery['nodes'])
+    print('Commands that are renamed or disabled (the standard name does not answer):')
+    found = False
+    for cmd, seen in detection.items():
+        if not seen['missing']:
+            continue
+        found = True
+        if seen['present']:
+            print(f'  {cmd:<14} missing on {len(seen["missing"])} of {total} nodes: THE NODES DISAGREE '
+                  f'(missing: {", ".join(seen["missing"])}). A rename that stopped half way?')
+        entry = commands.get(cmd)
+        what = ('in use under a name you supplied (verified)' if entry and entry['live'] else
+                'unknown name: a NEW name was proposed' if entry else 'unknown name')
+        print(f'  {cmd:<14} {what}{" - propagated command, see below" if cmd in rec.PROPAGATED else ""}')
+    if not found:
+        print('  none. Every probed command answers to its standard name.')
+    print(f'Saved {os.path.join(args.dir, "renames.json")} (mode 600; the names are secrets like a password).')
+    if proposed:
+        print("""
+Proposed names are NEW: they are written into the generated pareConfig.py (run "generate" again) and take effect only
+when a node restarts from the config, which "apply" never does. The old names cannot be read from Redis. Rolling out:
+  - CONFIG, DEBUG, KEYS, SHUTDOWN ... are not stored anywhere: restart the nodes one by one, then tell the clients.
+  - FLUSHALL and FLUSHDB are stored in the AOF and sent to replicas under the name used. A node with another name
+    cannot load that AOF and cannot follow its master. Stop writes, run BGREWRITEAOF on every node and wait until
+    aof_rewrite_in_progress is 0, then restart ALL nodes together.
+  If you know the old names (client code, a secrets vault), run  renames --rename FLUSHALL=<name>  instead: the name is
+  verified on every node and nothing has to change. A command that must stay DISABLED (rename-command X "") is
+  supplied empty:  renames --rename DEBUG=   (a proposed name would switch it back on under a secret name).""")
+    return 0
+
+
 MARKS = {'ok': 'PASS', 'warn': 'WARN', 'fail': 'FAIL'}
 
 
@@ -192,7 +270,13 @@ def main(argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('discover', help='read the cluster (read-only)')
     p.add_argument('--seed', required=True, help='any node, host:port')
+    p.add_argument('--rename', action='append', metavar='COMMAND=name',
+                   help='a renamed command the cluster answers to now, e.g. CONFIG=cfgx (repeatable)')
     p.set_defaults(func=cmd_discover)
+    p = sub.add_parser('renames', help='find renamed or disabled commands, verify names, propose new ones (read-only)')
+    p.add_argument('--rename', action='append', metavar='COMMAND=name',
+                   help='a name you know and the cluster uses now; verified on every node (repeatable)')
+    p.set_defaults(func=cmd_renames)
     p = sub.add_parser('generate', help='write pareConfig.py and pareNodeList.py into the staging directory')
     p.add_argument('--ssh-user', required=True, help='the OS user Paredicma uses over ssh (pareOSUser)')
     p.add_argument('--project', help='project name (default: derived from the data directory)')
@@ -205,11 +289,15 @@ def main(argv=None):
     p.add_argument('--manager-ip', help='address of this manager host, so it is not reached over ssh')
     p.set_defaults(func=cmd_check)
     p = sub.add_parser('plan', help='regenerate the configs and compare them with the live nodes (read-only)')
+    p.add_argument('--accept-renames', action='store_true',
+                   help='FLUSHALL/FLUSHDB differ from the nodes and you follow the rollout procedure')
     p.set_defaults(func=cmd_plan)
     p = sub.add_parser('apply', help='install the configs and recreate nodes.conf (no restart)')
     p.add_argument('--ssh-user', required=True)
     p.add_argument('--manager-ip')
     p.add_argument('--yes', action='store_true', help='do not ask for confirmation')
+    p.add_argument('--accept-renames', action='store_true',
+                   help='FLUSHALL/FLUSHDB differ from the nodes and you follow the rollout procedure')
     p.set_defaults(func=cmd_apply)
     args = parser.parse_args(argv)
     try:

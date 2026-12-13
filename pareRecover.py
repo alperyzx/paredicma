@@ -43,6 +43,17 @@ class RecoverError(Exception):
 
 # ───────────────────────────── talking to redis ─────────────────────────────
 
+# Commands this cluster really answers to under another name: standard name -> current name (set by the CLI from
+# --rename and recovery/renames.json). redis_query uses them for the command word, so a renamed CONFIG still works.
+COMMAND_NAMES = {}
+
+
+def _translate(args):
+    args = [str(a) for a in args]
+    if args and COMMAND_NAMES.get(args[0].upper()):
+        args[0] = COMMAND_NAMES[args[0].upper()]
+    return args
+
 def redis_query(host, port, args, password=None, redis_cli='redis-cli', timeout=10):
     """
     One redis-cli command, run as an argument list (no shell). The password goes in the REDISCLI_AUTH environment
@@ -50,6 +61,7 @@ def redis_query(host, port, args, password=None, redis_cli='redis-cli', timeout=
     """
     sec.valid_host(host)
     sec.valid_port(port)
+    args = _translate(args)
     env = dict(os.environ)
     env.pop('REDISCLI_AUTH', None)
     if password:
@@ -71,6 +83,9 @@ def _checked(status, output, what):
     first = output.splitlines()[0] if output else ''
     if any(word in first for word in ('WRONGPASS', 'NOAUTH', 'AUTH failed', 'invalid password')):
         raise RecoverError(f'{what}: authentication failed (wrong or missing Redis password).')
+    if 'unknown command' in first:
+        raise RecoverError(f'{what}: {first}. A renamed command? Pass its name with --rename COMMAND=<name> '
+                           '(see the "renames" step).')
     if status != 0 or not output or first.startswith(('ERR', '(error)')) or 'Could not connect' in first:
         raise RecoverError(f'{what}: {first or "no answer"}')
     return output
@@ -250,7 +265,8 @@ def local_address_towards(host):
         return '127.0.0.1'
 
 
-def derive_settings(discovery, ssh_user, password, project=None, manager_ip=None, web_port=8000, cpu_cores=None):
+def derive_settings(discovery, ssh_user, password, project=None, manager_ip=None, web_port=8000, cpu_cores=None,
+                    renames=None):
     """Everything pareConfig.py needs, as an ordered dict, from the live nodes. Raises RecoverError on bad data."""
     problems, _ = analyse(discovery)
     if problems:
@@ -300,6 +316,8 @@ def derive_settings(discovery, ssh_user, password, project=None, manager_ip=None
     for name in ('slowlog-log-slower-than', 'latency-monitor-threshold', 'slowlog-max-len'):
         if name in cfg:
             extra.append(f'{name} {cfg[name]}')
+    for cmd, new_name in sorted((renames or {}).items()):
+        extra.append(rename_line(cmd, new_name))
 
     return {
         'projectName': project, 'pareOSUser': sec.valid_config_name(ssh_user, 'ssh user'), 'pareWebPort': web_port,
@@ -727,8 +745,11 @@ def plan(app_nodes, discovery, render, password, redis_cli='redis-cli'):
         live = parse_config_get(_checked(*redis_query(host, port, ['CONFIG', 'GET', '*'], password, redis_cli),
                                          f'{host}:{port} CONFIG GET'))
         text = render(host, str(number), port, mem)
+        wanted = parse_renames(parse_conf(text)[1])
+        rows = classify_renames(wanted, probe_node(node, password, redis_cli),
+                                lambda cmd, name, h=host, p=port: name_works(h, p, cmd, name, password, redis_cli))
         items.append({'number': number, 'node': node, 'text': text, 'diffs': compare_with_live(text, live),
-                      'renames': parse_conf(text)[1]})
+                      'renames': rows})
     return items
 
 
@@ -780,3 +801,168 @@ def apply_node(item, runner, password, redis_cli, stamp):
 
 def timestamp():
     return time.strftime('%Y%m%d%H%M%S')
+
+
+# ───────────────────────────────── renamed commands ─────────────────────────────────
+# rename-command cannot be read from Redis, but it can be observed: COMMAND INFO <name> answers for a command's
+# standard name only while that name works, and for a candidate name only when it really is that command. Nothing is
+# executed. A renamed command can be given a new name in the config files; that name takes effect when a node restarts.
+
+PROBED = ('CONFIG', 'FLUSHALL', 'FLUSHDB', 'DEBUG', 'KEYS', 'SHUTDOWN', 'CLUSTER', 'REPLICAOF', 'BGREWRITEAOF', 'MONITOR')
+# Written to the AOF and sent to replicas under the name used. A node whose config names such a command differently
+# cannot load an AOF that holds the old name, and cannot follow its master (verified on Redis 8.4.8).
+PROPAGATED = ('FLUSHALL', 'FLUSHDB')
+_CMD = re.compile(r'[A-Z][A-Z0-9-]{0,31}')
+_NEW_NAME = re.compile(r'[A-Za-z0-9_]{0,64}')
+
+
+def valid_rename(cmd, name):
+    """(COMMAND, new name) validated; the name may be empty (the command is disabled)."""
+    cmd = str(cmd).strip().upper()
+    if not _CMD.fullmatch(cmd) or not _NEW_NAME.fullmatch(str(name)):
+        raise RecoverError(f'Invalid rename {cmd}={name}: the new name may use only letters, digits and _ (up to 64).')
+    return cmd, str(name)
+
+
+def rename_line(cmd, name):
+    cmd, name = valid_rename(cmd, name)
+    return f'rename-command {cmd} "{name}"'
+
+
+def parse_rename_args(items):
+    """['CONFIG=cfgx', ...] -> {'CONFIG': 'cfgx'}"""
+    result = {}
+    for item in items or ():
+        cmd, sep, name = str(item).partition('=')
+        if not sep:
+            raise RecoverError(f'--rename expects COMMAND=name, got {item!r}')
+        cmd, name = valid_rename(cmd, name)
+        result[cmd] = name
+    return result
+
+
+def parse_renames(lines):
+    """['rename-command FLUSHALL "x"', ...] -> {'FLUSHALL': 'x'}"""
+    result = {}
+    for line in lines:
+        try:
+            words = shlex.split(line)
+        except ValueError:
+            continue
+        if len(words) == 3:
+            result[words[1].upper()] = words[2]
+    return result
+
+
+def _first_line(out):
+    return (out.splitlines() or [''])[0].strip()
+
+
+def command_available(host, port, cmd, password, redis_cli='redis-cli'):
+    """True when the standard name works, False when it is renamed or disabled, None when that cannot be told."""
+    status, out = redis_query(host, port, ['COMMAND', 'INFO', cmd], password, redis_cli)
+    first = _first_line(out)
+    if any(word in first for word in ('WRONGPASS', 'NOAUTH', 'AUTH failed')):
+        raise RecoverError(f'{host}:{port}: authentication failed (wrong or missing Redis password).')
+    if status != 0 or first.startswith(('ERR', '(error)')) or 'Could not connect' in first:
+        return None
+    return first.lower() == cmd.lower()
+
+
+def name_works(host, port, cmd, name, password, redis_cli='redis-cli'):
+    """True when `name` is a working name of the command cmd on this node (verified, nothing is executed)."""
+    if not name:
+        return False
+    status, out = redis_query(host, port, ['COMMAND', 'INFO', name], password, redis_cli)
+    return status == 0 and _first_line(out).lower() == cmd.lower()
+
+
+def probe_node(node, password, redis_cli='redis-cli'):
+    """{command: True|False|None} for the commands in PROBED, on one node."""
+    return {cmd: command_available(node['host'], node['port'], cmd, password, redis_cli) for cmd in PROBED}
+
+
+def detect_renames(discovery, password, redis_cli='redis-cli'):
+    """
+    {command: {'missing': [nodes], 'present': [nodes]}} over all nodes. A command that is missing on some nodes and
+    present on others means the nodes disagree (a rolling change that stopped half way).
+    """
+    nodes = [n for n in discovery['nodes'] if not n.get('error')]
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(nodes)))) as pool:
+        probes = list(pool.map(lambda n: probe_node(n, password, redis_cli), nodes))
+    found = {cmd: {'missing': [], 'present': []} for cmd in PROBED}
+    for node, probe in zip(nodes, probes):
+        for cmd, available in probe.items():
+            if available is not None:
+                found[cmd]['present' if available else 'missing'].append(f'{node["host"]}:{node["port"]}')
+    return found
+
+
+def verify_supplied(discovery, supplied, password, redis_cli='redis-cli'):
+    """Check names the user supplied on every node. Returns the list of 'CMD=name on host:port' that do not work."""
+    bad = []
+    for node in (n for n in discovery['nodes'] if not n.get('error')):
+        for cmd, name in supplied.items():
+            works = (not command_available(node['host'], node['port'], cmd, password, redis_cli)) if name == '' \
+                else name_works(node['host'], node['port'], cmd, name, password, redis_cli)
+            if not works:
+                bad.append(f'{cmd}={name} on {node["host"]}:{node["port"]}')
+    return bad
+
+
+def suggest_renames(detection, known):
+    """New names for commands that are renamed or disabled on every node and for which no name is known."""
+    import secrets
+    return {cmd: 'x' + secrets.token_hex(8) for cmd, seen in detection.items()
+            if seen['missing'] and not seen['present'] and cmd not in known}
+
+
+def classify_renames(wanted, available, works):
+    """
+    Compare the rename-command lines of a regenerated config with a live node.
+      wanted     {command: name} from the config        available {command: True|False|None} from the node
+      works      works(command, name) -> bool           (the name already answers on the node)
+    Rows: verified (the live node already behaves as the config says), change (the config names a command differently
+    from the live node: it takes effect at the next restart), reenable (renamed/disabled live but the config does not
+    rename it: a restart makes it available under its standard name), unchecked (a command that is not probed).
+    """
+    rows = []
+    for cmd in PROBED:
+        avail = available.get(cmd)
+        if avail is None:
+            continue
+        if cmd in wanted:
+            name = wanted[cmd]
+            ok = (not avail) if name == '' else (not avail and works(cmd, name))
+            rows.append({'cmd': cmd, 'name': name, 'status': 'verified' if ok else 'change'})
+        elif not avail:
+            rows.append({'cmd': cmd, 'name': None, 'status': 'reenable'})
+    for cmd, name in sorted(wanted.items()):
+        if cmd not in PROBED:
+            rows.append({'cmd': cmd, 'name': name, 'status': 'unchecked'})
+    for row in rows:
+        row['blocking'] = row['status'] in ('change', 'reenable') and row['cmd'] in PROPAGATED
+    return rows
+
+
+def save_renames(commands, directory):
+    """commands: {CMD: {'name': str, 'live': bool}} -> recovery/renames.json (the names are mode 600, like a password)."""
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    write_private(os.path.join(directory, 'renames.json'), json.dumps({'commands': commands}, indent=2) + '\n')
+
+
+def load_renames(directory):
+    """{CMD: {'name', 'live'}} from recovery/renames.json, or {} when there is none."""
+    try:
+        with open(os.path.join(directory, 'renames.json')) as f:
+            data = json.load(f)['commands']
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {valid_rename(cmd, entry['name'])[0]: {'name': entry['name'], 'live': bool(entry.get('live'))}
+            for cmd, entry in data.items()}
+
+
+def use_live_names(commands):
+    """Make redis_query use the names that really work on the cluster now."""
+    COMMAND_NAMES.clear()
+    COMMAND_NAMES.update({cmd: e['name'] for cmd, e in commands.items() if e['live'] and e['name']})

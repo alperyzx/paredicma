@@ -231,6 +231,140 @@ class RefreshProcessIds(unittest.TestCase):
         self.assertEqual(pids, ['555', '1234', '1234'])             # updated; junk and unreachable keep the saved one
 
 
+class RenamedCommands(unittest.TestCase):
+    def setUp(self):
+        self.saved = (rec.redis_query, dict(rec.COMMAND_NAMES))
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        rec.redis_query = self.saved[0]
+        rec.COMMAND_NAMES.clear()
+        rec.COMMAND_NAMES.update(self.saved[1])
+
+    def fake_cluster(self, unavailable=(), names=None):
+        """redis_query for a node where `unavailable` standard names do not work and names maps a new name -> command."""
+        names = names or {}
+
+        def fake(host, port, args, password=None, redis_cli='redis-cli', **k):
+            args = [str(a) for a in args]
+            if args[:2] == ['COMMAND', 'INFO']:
+                name = args[2]
+                if name in names:
+                    return 0, names[name].lower() + '\n1\nwrite'
+                known = {c for c in rec.PROBED}
+                return 0, ('' if name.upper() in unavailable or name.upper() not in known
+                           else name.lower() + '\n-1\nwrite')
+            return 1, 'ERR'
+        return fake
+
+    def test_rename_values_are_validated(self):
+        self.assertEqual(rec.parse_rename_args(['config=cfgx', 'DEBUG=']), {'CONFIG': 'cfgx', 'DEBUG': ''})
+        for bad in ('FLUSHALL=x"; shutdown', 'FLUSHALL=a b', 'FLUSHALL=ünï', 'x;id=abc', 'FLUSHALL', 'F=' + 'a' * 65):
+            with self.assertRaises(rec.RecoverError, msg=bad):
+                rec.parse_rename_args([bad])
+        self.assertEqual(rec.rename_line('flushall', 'xabc_1'), 'rename-command FLUSHALL "xabc_1"')
+        self.assertEqual(rec.parse_renames(['rename-command FLUSHALL "xabc"', 'rename-command DEBUG ""']),
+                         {'FLUSHALL': 'xabc', 'DEBUG': ''})
+
+    def test_availability_and_candidate_names(self):
+        rec.redis_query = self.fake_cluster(unavailable=('FLUSHALL',), names={'faold': 'flushall'})
+        self.assertTrue(rec.command_available('h', '1', 'KEYS', 'pw'))
+        self.assertFalse(rec.command_available('h', '1', 'FLUSHALL', 'pw'))
+        self.assertTrue(rec.name_works('h', '1', 'FLUSHALL', 'faold', 'pw'))
+        self.assertFalse(rec.name_works('h', '1', 'FLUSHALL', 'nope', 'pw'))
+        self.assertFalse(rec.name_works('h', '1', 'KEYS', 'faold', 'pw'))        # a name of another command
+        self.assertFalse(rec.name_works('h', '1', 'FLUSHALL', '', 'pw'))
+        rec.redis_query = lambda *a, **k: (0, 'WRONGPASS invalid username-password pair')
+        with self.assertRaises(rec.RecoverError):
+            rec.command_available('h', '1', 'KEYS', 'pw')
+        rec.redis_query = lambda *a, **k: (0, "ERR unknown command 'command'")
+        self.assertIsNone(rec.command_available('h', '1', 'KEYS', 'pw'))         # COMMAND itself renamed: cannot tell
+
+    def test_classification(self):
+        avail = {c: True for c in rec.PROBED}
+        avail.update(FLUSHALL=False, DEBUG=False, CONFIG=False)
+        works = lambda cmd, name: (cmd, name) in {('FLUSHALL', 'faold'), ('CONFIG', 'cfgx')}
+        rows = {r['cmd']: r for r in rec.classify_renames(
+            {'FLUSHALL': 'faold', 'CONFIG': 'newcfg', 'DEBUG': '', 'KEYS': 'k2', 'SET': 'myset'}, avail, works)}
+        self.assertEqual(rows['FLUSHALL']['status'], 'verified')                 # the live node already behaves so
+        self.assertEqual(rows['DEBUG']['status'], 'verified')                    # disabled live, disabled in the config
+        self.assertEqual(rows['CONFIG']['status'], 'change')                     # a new name for CONFIG
+        self.assertFalse(rows['CONFIG']['blocking'])                             # CONFIG is not stored anywhere
+        self.assertEqual(rows['KEYS']['status'], 'change')                       # live KEYS is not renamed
+        self.assertEqual(rows['SET']['status'], 'unchecked')
+        rows = {r['cmd']: r for r in rec.classify_renames({}, avail, works)}
+        self.assertEqual({c: r['status'] for c, r in rows.items()},
+                         {'FLUSHALL': 'reenable', 'DEBUG': 'reenable', 'CONFIG': 'reenable'})
+        self.assertTrue(rows['FLUSHALL']['blocking'])
+        self.assertFalse(rows['DEBUG']['blocking'])
+        rows = rec.classify_renames({'FLUSHALL': 'zzz'}, avail, works)
+        self.assertTrue([r for r in rows if r['cmd'] == 'FLUSHALL'][0]['blocking'])       # a changed propagated name
+        self.assertEqual(rec.classify_renames({}, {c: None for c in rec.PROBED}, works), [])     # nothing can be told
+
+    def test_detection_and_proposals(self):
+        rec.redis_query = self.fake_cluster(unavailable=('FLUSHALL', 'DEBUG'))
+        d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
+        found = rec.detect_renames(d, 'pw')
+        self.assertEqual(len(found['FLUSHALL']['missing']), 2)
+        self.assertEqual(found['KEYS']['missing'], [])
+        proposed = rec.suggest_renames(found, known={'DEBUG'})
+        self.assertEqual(list(proposed), ['FLUSHALL'])                           # DEBUG is already known
+        self.assertRegex(proposed['FLUSHALL'], r'x[0-9a-f]{16}')
+        self.assertNotEqual(proposed['FLUSHALL'], rec.suggest_renames(found, set())['FLUSHALL'])    # random each time
+        found['KEYS'] = {'missing': ['10.0.0.1:7001'], 'present': ['10.0.0.2:7001']}
+        self.assertNotIn('KEYS', rec.suggest_renames(found, set()))               # nodes disagree: nothing is proposed
+
+    def test_supplied_names_are_verified_on_every_node(self):
+        rec.redis_query = self.fake_cluster(unavailable=('FLUSHALL', 'DEBUG'), names={'faold': 'flushall'})
+        d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
+        self.assertEqual(rec.verify_supplied(d, {'FLUSHALL': 'faold', 'DEBUG': ''}, 'pw'), [])
+        self.assertEqual(len(rec.verify_supplied(d, {'FLUSHALL': 'wrong'}, 'pw')), 2)
+        self.assertEqual(len(rec.verify_supplied(d, {'KEYS': ''}, 'pw')), 2)      # KEYS works, so it is not disabled
+
+    def test_a_renamed_command_word_is_used_for_queries(self):
+        import subprocess as sp
+        seen = []
+
+        class Done:
+            stdout, returncode = 'OK', 0
+        real = sp.run
+        sp.run = lambda argv, **k: seen.append(argv) or Done()
+        try:
+            rec.COMMAND_NAMES.update({'CONFIG': 'cfgx'})
+            rec.redis_query = self.saved[0]
+            rec.redis_query('127.0.0.1', '7001', ['CONFIG', 'GET', 'dir'], 'pw')
+            rec.redis_query('127.0.0.1', '7001', ['config', 'get', 'dir'], 'pw')
+            rec.redis_query('127.0.0.1', '7001', ['INFO'], 'pw')
+        finally:
+            sp.run = real
+        self.assertEqual([a[5] for a in seen], ['cfgx', 'cfgx', 'INFO'])
+        self.assertEqual(seen[0][6:], ['GET', 'dir'])
+
+    def test_unknown_command_error_points_to_rename(self):
+        with self.assertRaisesRegex(rec.RecoverError, '--rename'):
+            rec._checked(0, "ERR unknown command 'CONFIG', with args beginning with: 'GET'", 'node')
+
+    def test_renames_file_and_live_names(self):
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        rec.save_renames({'CONFIG': {'name': 'cfgx', 'live': True}, 'FLUSHALL': {'name': 'xnew', 'live': False}}, d)
+        self.assertEqual(oct(os.stat(f'{d}/renames.json').st_mode & 0o777), '0o600')
+        loaded = rec.load_renames(d)
+        self.assertEqual(loaded['FLUSHALL'], {'name': 'xnew', 'live': False})
+        rec.use_live_names(loaded)
+        self.assertEqual(rec.COMMAND_NAMES, {'CONFIG': 'cfgx'})                  # a proposed name is not live yet
+        self.assertEqual(rec.load_renames(d + '/nothing'), {})
+
+    def test_generated_config_carries_the_rename_lines(self):
+        s = rec.derive_settings(discovery(node(1, '10.0.0.1', 7001)), 'alper', '',
+                                renames={'FLUSHALL': 'faold', 'DEBUG': ''})
+        self.assertIn('rename-command DEBUG ""\nrename-command FLUSHALL "faold"', s['redisParameters'])
+        with self.assertRaises(rec.RecoverError):
+            rec.derive_settings(discovery(node(1, '10.0.0.1', 7001)), 'alper', '', renames={'FLUSHALL': 'x"\nshutdown'})
+
+
 class OneProbePerServer(unittest.TestCase):
     def test_a_server_that_cannot_be_reached_is_tried_once_not_once_per_node(self):
         nodes = [node(i, '192.0.2.7', 7000 + i) for i in range(1, 7)]
