@@ -3259,8 +3259,8 @@ async def manager():
                 // Add confirmation dialog if master nodes will be restarted
                 if (restartMastersChecked) {{
                     showConfirmModal(
-                        '⚠️ Restart Master Nodes?',
-                        '🔄',
+                        'Restart Master Nodes?',
+                        '⚠️',
                         `<p style="color: #dc3545; font-weight: 600;">WARNING: You are about to restart master nodes!</p>
                         <p style="margin-top: 10px;">This will trigger <strong>failover</strong> on each master node.</p>
                         <p style="margin-top: 15px;"><strong>Impact:</strong></p>
@@ -4935,7 +4935,7 @@ function showRestartModal(nodeAddress, isMaster) {{
     
     if (isMaster) {{
         header.className = 'modal-header danger';
-        title.textContent = '⚠️ Restart Master Node?';
+        title.textContent = 'Restart Master Node?';
         confirmBtn.className = 'modal-btn modal-btn-confirm danger';
         bodyContent.innerHTML = `
             <p><strong>You are about to restart a MASTER node:</strong></p>
