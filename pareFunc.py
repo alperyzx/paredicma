@@ -666,18 +666,18 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
     redisCliCmd = ''
     cluster_flag = ' -c' if cluster_mode else ''
     if redisPwdAuthentication:
-        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
     else:
-        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' ' + redisCmd
     return redisCliCmd
 
 
 def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
     redisCliCmd = ''
     if redisPwdAuthentication:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
     else:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' ' + redisCmd
     return redisCliCmd
 
 
@@ -706,7 +706,7 @@ def clusterCheck(contactNode):
     myNodePORT = pareNodes[contactNode - 1][1][0]
     clusterString = redisBinaryDir + 'src/redis-cli --cluster check ' + myNodeIP + ':' + myNodePORT + ''
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     retVal = 'Unknown'
     checkStatus, checkResponse = subprocess.getstatusoutput(clusterString)
     if checkResponse.find('[ERR]') != -1:
@@ -720,7 +720,7 @@ def clusterFix(contactNode):
     myNodePORT = pareNodes[contactNode - 1][1][0]
     clusterString = redisBinaryDir + 'src/redis-cli --cluster fix ' + myNodeIP + ':' + myNodePORT
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     retVal = 'Unknown'
     fixStatus, fixResponse = subprocess.getstatusoutput(clusterString)
     if fixResponse.find('[OK]') != -1:
@@ -803,7 +803,7 @@ def clusterSlotBalanceMapper(balanceStrategy, maxSlotBarier):
             clusterString = redisBinaryDir + 'src/redis-cli --cluster rebalance ' + pareNodes[contactNode - 1][0][
                 0] + ':' + pareNodes[contactNode - 1][1][0]
             if redisPwdAuthentication == 'on':
-                clusterString += ' -a ' + redisPwd + ' '
+                clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
             os.system(clusterString)
         else:
 
@@ -985,7 +985,7 @@ def reshardClusterSilent(contactNode, fromNodeID, toNodeID, slotNumber):
                      + ' --cluster-slots ' + slotNumber + ' --cluster-yes')
     # returnCmd=os.system(clusterString)
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     returnCmd, cmdResponse = subprocess.getstatusoutput(clusterString)
     if returnCmd == 0:
         return True
@@ -998,7 +998,7 @@ def reshardCluster(contactNode, fromNodeID, toNodeID, slotNumber):
     myNodePORT = pareNodes[contactNode - 1][1][0]
     clusterString = redisBinaryDir + 'src/redis-cli --cluster reshard ' + myNodeIP + ':' + myNodePORT + ' --cluster-from ' + fromNodeID + ' --cluster-to ' + toNodeID + ' --cluster-slots ' + slotNumber + ' --cluster-yes'
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     returnCmd = os.system(clusterString)
     if returnCmd == 0:
         return True
@@ -1303,7 +1303,7 @@ def clusterInfo(nodeIP, portNumber):
     print('\nCluster Slots Check\n------------------------------------------ ')
     clusterString = redisBinaryDir + 'src/redis-cli --cluster check ' + nodeIP + ':' + portNumber
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     clStatus, clResponse = subprocess.getstatusoutput(clusterString)
     print(bcolors.BOLD + clResponse[:clResponse.find('>>>')] + bcolors.ENDC)
     input(bcolors.BOLD + '\n----------------------\nPress Enter to Return Paredicmon Menu' + bcolors.ENDC)
@@ -1316,7 +1316,7 @@ def slotInfo(nodeIP, portNumber):
     print('\nCluster Slots Check\n------------------------------------------ ')
     clusterString = redisBinaryDir + 'src/redis-cli --cluster check ' + nodeIP + ':' + portNumber
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     clStatus, clResponse = subprocess.getstatusoutput(clusterString)
     print(bcolors.BOLD + clResponse[:clResponse.find('>>>')] + bcolors.ENDC)
     input(bcolors.BOLD + '\n----------------------\nPress Enter to Return Paredicmon Menu' + bcolors.ENDC)
@@ -1413,18 +1413,18 @@ def redisConnectCmd(nodeIP, portNumber, redisCmd, cluster_mode=False):
     redisCliCmd = ''
     cluster_flag = ' -c' if cluster_mode else ''
     if redisPwdAuthentication:
-        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
     else:
-        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + cluster_flag + ' ' + redisCmd
+        redisCliCmd = redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + cluster_flag + ' ' + redisCmd
     return redisCliCmd
 
 
 def redisConnectCmdwithTimeout(nodeIP, portNumber, redisCmd):
     redisCliCmd = ''
     if redisPwdAuthentication:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + 'src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' --no-auth-warning -a ' + redisPwd + ' ' + redisCmd
     else:
-        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + nodeIP + ' -p ' + portNumber + ' ' + redisCmd
+        redisCliCmd = 'timeout 3  ' + redisBinaryDir + '/src/redis-cli -h ' + shlex.quote(str(nodeIP)) + ' -p ' + shlex.quote(str(portNumber)) + ' ' + redisCmd
     return redisCliCmd
 
 
@@ -1644,7 +1644,7 @@ def makeRedisCluster(nodesString, redisReplicationNumber):
     else:
         clusterString = redisBinaryDir + 'src/redis-cli --cluster create ' + nodesString + ' --cluster-replicas ' + redisReplicationNumber
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     logWrite(pareLogFile, bcolors.BOLD + ':: Cluster create string : ' + clusterString + bcolors.ENDC)
     os.system(clusterString)
 
@@ -1709,7 +1709,7 @@ def delPareNode(delNodeID):
 
             clusterString = redisBinaryDir + 'src/redis-cli --cluster del-node ' + contactNodeIP + ':' + contactNodePort + ' ' + nodeId + ' '
             if redisPwdAuthentication == 'on':
-                clusterString += ' -a ' + redisPwd + ' '
+                clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
 
             logWrite(pareLogFile,
                      bcolors.BOLD + 'Deleting node ' + serverIP + ':' + serverPORT + ' (ID: ' + nodeId + ') from cluster using contact node ' +
@@ -1748,7 +1748,7 @@ def delPareNode(delNodeID):
 
                     clusterString = redisBinaryDir + 'src/redis-cli --cluster del-node ' + contactNodeIP + ':' + contactNodePort + ' ' + nodeId + ' '
                     if redisPwdAuthentication == 'on':
-                        clusterString += ' -a ' + redisPwd + ' '
+                        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
 
                     logWrite(pareLogFile, bcolors.BOLD + 'Command: ' + clusterString + bcolors.ENDC)
 
@@ -1786,7 +1786,7 @@ def addMasterNode(serverIP, serverPORT):
         nodeNumber += 1
     clusterString = redisBinaryDir + 'src/redis-cli --cluster add-node ' + serverIP + ':' + serverPORT + ' ' + targetIP + ':' + targetPORT
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
     if pingredisNode(serverIP, serverPORT):
         logWrite(pareLogFile,
                  bcolors.BOLD + 'Adding new master node to redis cluster : ' + clusterString + bcolors.ENDC)
@@ -1845,7 +1845,7 @@ def addSpecificSlaveNode(serverIP, serverPORT, cMasterID):
     # Build the cluster command
     clusterString = redisBinaryDir + 'src/redis-cli --cluster add-node ' + serverIP + ':' + serverPORT + ' ' + targetIP + ':' + targetPORT + ' --cluster-slave --cluster-master-id ' + cMasterID
     if redisPwdAuthentication == 'on':
-        clusterString += ' -a ' + redisPwd + ' '
+        clusterString += ' -a ' + shlex.quote(str(redisPwd)) + ' '
 
     # Execute the command only if the node is pingable
     if pingredisNode(serverIP, serverPORT):

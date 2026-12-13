@@ -23,6 +23,9 @@ import subprocess
 from time import sleep  # Import sleep
 from contextlib import asynccontextmanager
 import pareAuth
+import pareSecurity as sec
+import functools
+import inspect
 
 @asynccontextmanager
 async def _lifespan(app):
@@ -38,6 +41,81 @@ app = FastAPI(lifespan=_lifespan)
 router = APIRouter()
 
 APP_PREFIX = "/paredicma"
+
+
+# --- Request validation: every parameter is checked BEFORE the endpoint runs (see pareSecurity.py) ---
+def validated(kind="html", **rules):
+    """
+    Decorator for endpoints: check and clean the named request parameters before the endpoint body runs.
+    A rule is a function that returns the cleaned value or raises sec.InputError. A rejected request gets a
+    short error block (kind "html") or a JSON error (kind "json") and the endpoint is never called.
+    """
+    def decorate(fn):
+        def reject(error):
+            if kind == "json":
+                return JSONResponse({"error": str(error)}, status_code=400)
+            return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.esc(error)}</p></div>')
+
+        def clean(kwargs):
+            for name, rule in rules.items():
+                if name in kwargs:
+                    kwargs[name] = rule(kwargs[name])
+            return kwargs
+
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def inner(*args, **kwargs):
+                try:
+                    kwargs = clean(kwargs)
+                except sec.InputError as error:
+                    return reject(error)
+                return await fn(*args, **kwargs)
+        else:
+            @functools.wraps(fn)
+            def inner(*args, **kwargs):
+                try:
+                    kwargs = clean(kwargs)
+                except sec.InputError as error:
+                    return reject(error)
+                return fn(*args, **kwargs)
+        return inner
+    return decorate
+
+
+def _optional(rule):
+    """A rule that also accepts a missing or empty value."""
+    return lambda v: v if v is None or str(v).strip() == '' else rule(v)
+
+
+def _int_between(lo, hi, what):
+    return lambda v: sec.valid_int(v, lo, hi, what)
+
+
+def _digits_between(lo, hi, what):
+    """Like _int_between, but returns a string (some backend functions expect one)."""
+    return lambda v: str(sec.valid_int(v, lo, hi, what))
+
+
+def _text_up_to(max_len, what):
+    return lambda v: sec.free_text(v, what, max_len)
+
+
+def _node_or_all(v):
+    return 'all' if isinstance(v, str) and v.strip() == 'all' else sec.valid_node(v)
+
+
+def _nodes_list(v):
+    """'all' or one or more nodes separated by commas."""
+    if isinstance(v, str) and v.strip() == 'all':
+        return 'all'
+    if not isinstance(v, str) or not v.strip():
+        raise sec.InputError('Invalid node.')
+    return ','.join(sec.valid_node(part) for part in v.split(','))
+
+
+def _command_rule(v):
+    sec.redis_args(v)                       # must be a well-formed command; the original text is kept for display
+    return sec.free_text(v, 'command', 1000)
 
 # --- "Build with modules" option shared by the Maker and Maintenance pages (Redis 8+) ---
 # One checkbox + dependency report per place that starts a build. The JS is injected into each
@@ -746,6 +824,7 @@ def list_nodes():
 
 # Define the node-info endpoint
 @app.get("/monitor/node-info/")
+@validated(redisNode=sec.valid_node, command=lambda v: sec.valid_choice(v, sec.INFO_SECTIONS, "command", lower=True))
 def get_node_info(redisNode, command):
     # Ensure we have the latest node list before processing the request
     try:
@@ -781,6 +860,7 @@ def get_node_info(redisNode, command):
 
 
 @app.get("/monitor/server-info/")
+@validated(server_ip=sec.valid_host)
 async def get_server_info(server_ip: str):
         # Call the serverInfo function to retrieve server information
         server_info = serverInfo_wv(server_ip)
@@ -3513,6 +3593,7 @@ async def get_nodes_by_action(action: str):
 
 
 @app.get("/manager/node-action/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node, action=lambda v: sec.valid_choice(v, sec.NODE_ACTIONS, "action", lower=True))
 async def manager_node_action(redisNode: str, action: str, confirmed: bool = False):
     """
     Endpoint to perform start, stop, or restart actions on a Redis node.
@@ -3544,6 +3625,7 @@ async def get_masters():
 
 
 @app.get("/manager/switch-master-slave/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node)
 async def manager_switch_master_slave(redisNode: str):
     """
     Endpoint to switch roles between a master node and one of its slaves.
@@ -3557,6 +3639,7 @@ async def manager_switch_master_slave(redisNode: str):
         return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
 
 @app.get("/manager/change-config/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node, parameter=sec.valid_config_name, value=_text_up_to(1000, "value"))
 async def manager_change_config(redisNode: str, parameter: str, value: str, persist: bool = False):
     """
     Endpoint to change a Redis configuration parameter for a specific node.
@@ -3570,6 +3653,7 @@ async def manager_change_config(redisNode: str, parameter: str, value: str, pers
         return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
 
 @app.get("/manager/save-config/", response_class=HTMLResponse)
+@validated(redisNode=_node_or_all)
 async def manager_save_config(redisNode: str):
     """
     Endpoint to save the Redis configuration to redis.conf for a specific node or all nodes.
@@ -3583,6 +3667,7 @@ async def manager_save_config(redisNode: str):
         return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
 
 @app.get("/manager/rolling-restart/", response_class=HTMLResponse)
+@validated(wait_minutes=_int_between(0, 1440, "wait time"))
 async def manager_rolling_restart(wait_minutes: int = 0, restart_masters: bool = False):
     """
     Endpoint to perform a rolling restart of Redis nodes.
@@ -3596,6 +3681,7 @@ async def manager_rolling_restart(wait_minutes: int = 0, restart_masters: bool =
         return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {str(e)}</p></div>')
 
 @app.get("/manager/show-log/", response_class=HTMLResponse)
+@validated(redisNode=sec.valid_node, line_count=_int_between(1, 1000, "line count"))
 async def manager_show_log(redisNode: str, line_count: int = 50):
     """
     Endpoint to display the Redis log file for a specific node.
@@ -3618,6 +3704,7 @@ async def manager_show_log(redisNode: str, line_count: int = 50):
         return HTMLResponse(content=f'<div class="response-container error-message"><h3>Error</h3><p>Error fetching log: {str(e)}</p></div>')
 
 @app.get("/manager/execute-command/", response_class=HTMLResponse)
+@validated(command=_command_rule, wait_seconds=_int_between(0, 3600, "wait time"))
 async def manager_execute_command(command: str, only_masters: bool = False, wait_seconds: int = 0, cluster_mode: bool = False):
     """
     Endpoint to execute a Redis command on all nodes or only master nodes.
@@ -5185,6 +5272,7 @@ document.addEventListener('DOMContentLoaded', function() {{
     return HTMLResponse(content=html_content)
 
 @app.get("/maintain/add-node/", response_class=HTMLResponse)
+@validated(serverIP=sec.valid_host, serverPORT=sec.valid_port, maxMemSize=sec.valid_memory, cpuCoreIDs=sec.valid_cpu_list, nodeType=lambda v: sec.valid_choice(v, ("master", "slave-specific"), "node type"), masterID=_optional(sec.valid_node_id))
 async def add_node(
     serverIP: str,
     serverPORT: str,
@@ -5287,6 +5375,7 @@ async def view_master_nodes_dropdown():
         return f"<option value=''>Error: {str(e)}</option>"
 
 @app.get("/maintain/delete-node/", response_class=HTMLResponse)
+@validated(nodeId=_digits_between(1, 9999, "node number"))
 async def delete_node(nodeId: str, confirmed: bool = False):
     """
     Endpoint to delete a Redis node from the cluster.
@@ -5409,6 +5498,7 @@ async def maintain_slot_info():
         """)
 
 @app.get("/maintain/move-slots/", response_class=HTMLResponse)
+@validated(fromNodeID=sec.valid_node_id, toNodeID=sec.valid_node_id, numberOfSlots=_digits_between(1, 16384, "number of slots"))
 async def move_slots(fromNodeID: str, toNodeID: str, numberOfSlots: str):
     """
     Endpoint to move slots between Redis nodes.
@@ -5542,6 +5632,7 @@ async def get_slaves_and_masters():
 
 
 @app.get("/maintain/reassign-slave/", response_class=HTMLResponse)
+@validated(kind="json", slaveNodeId=sec.valid_node_id, newMasterId=sec.valid_node_id)
 async def reassign_slave(slaveNodeId: str, newMasterId: str):
     """
     Reassigns a slave node to a new master using CLUSTER REPLICATE command.
@@ -5642,6 +5733,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
 ### upgrade progress
 ## first step, download redis release package
 @app.get("/maintain/download-redis/", response_class=HTMLResponse)
+@validated(redis_filename=sec.valid_download_name)
 async def maintain_download_redis(redis_filename: str = Query(..., title="Redis Filename", description="The exact filename of the Redis release to download (e.g., redis-7.2.4.tar.gz)")):
     """
     Endpoint to download a specific Redis version package.
@@ -5707,6 +5799,7 @@ def maintain_compiled_redis_versions():
 
 
 @app.get("/maintain/modules-check/")
+@validated(kind="json", redis_version=_optional(sec.valid_version), scope=lambda v: sec.valid_choice(v, ("all", "local"), "scope"))
 def maintain_modules_check(redis_version: Optional[str] = None, scope: str = "all", modules: bool = True):
     """
     Check (without installing anything) what each server needs for a Compile & Distribute run:
@@ -5726,6 +5819,7 @@ def maintain_modules_check(redis_version: Optional[str] = None, scope: str = "al
 
 
 @app.get("/maintain/extract-compile-redis/", response_class=HTMLResponse)
+@validated(redis_tarfile=sec.valid_tarball)
 async def maintain_extract_compile_redis(
     redis_tarfile: str = Query(..., title="Redis Tarfile", description="The filename of the Redis tarball to extract and compile (e.g., redis-7.2.4.tar.gz)"),
     with_modules: bool = Query(False, title="With Modules", description="Redis 8+: build with the bundled modules (default: core only)")
@@ -5753,6 +5847,7 @@ async def maintain_extract_compile_redis(
         return HTMLResponse(content=error_html, status_code=500)
 
 @app.get("/maintain/copy-redis-binaries/", response_class=HTMLResponse)
+@validated(redis_version=sec.valid_version, mode=lambda v: sec.valid_choice(v, ("copy", "auto"), "mode"))
 async def maintain_copy_redis_binaries(
     redis_version: str = Query(..., title="Redis Version", description="The version of Redis to copy (e.g., 7.2.4)"),
     mode: str = Query("copy", title="Mode", description="copy: copy the compiled binary to every server (Deploy a compiled version). auto: copy to servers with the same OS and CPU, compile on the others (Compile & Distribute)."),
@@ -5780,6 +5875,7 @@ async def maintain_copy_redis_binaries(
         return HTMLResponse(content=error_html, status_code=500)
 
 @app.get("/maintain/restart-slaves/", response_class=HTMLResponse)
+@validated(wait_seconds=_int_between(0, 3600, "wait time"), redis_version=_optional(sec.valid_version))
 async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optional[str] = None, confirmed: bool = False):
     """
     Endpoint to restart all slave nodes with a specified delay between restarts.
@@ -5843,6 +5939,7 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
 
 
 @app.get("/maintain/verify-redis-binary/")
+@validated(kind="json", redis_version=sec.valid_version)
 async def verify_redis_binary(redis_version: str):
     """Check if the Redis binary exists for the specified version."""
     binary_path = f"{redisBinaryBase}redis-{redis_version}/src/redis-server"
@@ -5851,6 +5948,7 @@ async def verify_redis_binary(redis_version: str):
 
 
 @app.get("/maintain/update-redis-config/", response_class=HTMLResponse)
+@validated(redis_version=sec.valid_version)
 async def update_redis_config(redis_version: str):
     """
     Endpoint to update Redis version in configuration files.
@@ -6786,6 +6884,7 @@ async def maker_validate_nodes():
 
 
 @app.get("/maker/preview/", response_class=HTMLResponse)
+@validated(replication_number=_int_between(0, 10, "replication factor"))
 async def maker_preview(replication_number: int = 1):
     """
     Preview cluster configuration before creation.
@@ -6809,6 +6908,7 @@ async def maker_preview(replication_number: int = 1):
 
 
 @app.get("/maker/create-cluster/", response_class=HTMLResponse)
+@validated(redis_version=_optional(sec.valid_version), replication_number=_int_between(0, 10, "replication factor"))
 async def maker_create_cluster(
     redis_version: Optional[str] = None,
     replication_number: int = 1,
@@ -6959,6 +7059,7 @@ async def ai_cluster_health(thinking: bool = False):
 
 
 @app.get("/ai/log-analysis", response_class=HTMLResponse)
+@validated(redisNode=_nodes_list, line_count=_int_between(1, 1000, "line count"))
 async def ai_log_analysis(redisNode: str, line_count: int = 200, thinking: bool = False):
     """
     AI-powered Redis log analysis for post-failover health check.
