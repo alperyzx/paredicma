@@ -623,7 +623,7 @@ def node_action_wv(redisNode, action, confirmed=False):
                         <p style='color: red; font-weight: bold;'>Warning: This node ({sec.esc(redisNode)}) is a MASTER node with slaves!</p>
                         <p>{"Stopping" if action_lower == 'stop' else "Restarting"} this node will trigger master/slave failover.</p>
                         <p>Do you want to continue?</p>
-                        <button class="confirm-btn" data-node="{sec.esc(redisNode)}" data-action="{action_lower}">Yes, {action.capitalize()} the Node</button>
+                        <button class="confirm-btn" data-node="{sec.esc(redisNode)}" data-action="{sec.esc(action_lower)}">Yes, {sec.esc(action.capitalize())} the Node</button>
                         <button class="cancel-btn">Cancel</button>
                     </div>
                     """
@@ -633,7 +633,7 @@ def node_action_wv(redisNode, action, confirmed=False):
                         <p style='color: red; font-weight: bold;'>Warning: This node ({sec.esc(redisNode)}) is a MASTER node with NO slaves!</p>
                         <p style='color: red;'>{"Stopping" if action_lower == 'stop' else "Restarting"} this node will cause Redis cluster to FAIL!</p>
                         <p>Do you want to continue?</p>
-                        <button class="confirm-btn" data-node="{sec.esc(redisNode)}" data-action="{action_lower}">Yes, {action.capitalize()} the Node</button>
+                        <button class="confirm-btn" data-node="{sec.esc(redisNode)}" data-action="{sec.esc(action_lower)}">Yes, {sec.esc(action.capitalize())} the Node</button>
                         <button class="cancel-btn">Cancel</button>
                     </div>
                     """
@@ -2784,7 +2784,7 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
                     remote_compiled += 1
                     deployed_servers.append(server_ip)
                 else:
-                    results.append(f"<p style='color: red;'>❌ Failed to compile Redis {sec.esc(redis_version)} on {sec.esc(server_ip)}: {compile_result.get('message', 'Unknown error')}</p>")
+                    results.append(f"<p style='color: red;'>❌ Failed to compile Redis {sec.esc(redis_version)} on {sec.esc(server_ip)}: {sec.esc(compile_result.get('message', 'Unknown error'))}</p>")
                     failed_copies += 1
             else:
                 if remote_platform is None:
@@ -3872,7 +3872,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             
             steps_html.append(f"""
             <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                ✓ Created directories and config files for {node_number} nodes on {len(unique_servers)} server(s)
+                ✓ Created directories and config files for {sec.esc(node_number)} nodes on {len(unique_servers)} server(s)
             </div>
             """)
             
@@ -4025,16 +4025,16 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                 
                 if not_responding:
                     failed_list = ', '.join(f'{sec.esc(ip)}:{sec.esc(port)}' for ip, port in not_responding)
-                    errors.append(f"Redis nodes not responding: {failed_list}. Check the binary and logs on those servers, then click Create Cluster again.")
+                    errors.append(f"Redis nodes not responding: {sec.esc(failed_list)}. Check the binary and logs on those servers, then click Create Cluster again.")
                     steps_html.append(f"""
                     <div class="step error" style="padding: 10px; margin: 5px 0; border-left: 4px solid #dc3545;">
-                        ❌ {len(not_responding)} node(s) not responding: {failed_list}
+                        ❌ {len(not_responding)} node(s) not responding: {sec.esc(failed_list)}
                     </div>
                     """)
                 else:
                     steps_html.append(f"""
                     <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                        ✓ Redis nodes ready: {started_nodes} started, {already_running} already running
+                        ✓ Redis nodes ready: {sec.esc(started_nodes)} started, {sec.esc(already_running)} already running
                     </div>
                     """)
             else:
@@ -4145,7 +4145,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                 <div class="log-messages" style="margin-top: 15px;">
                     <details>
                         <summary style="cursor: pointer; font-weight: bold;">📋 Log Messages ({len(log_messages)})</summary>
-                        <pre class="log-pre">{'<br>'.join(log_messages)}</pre>
+                        <pre class="log-pre">{'<br>'.join(sec.esc(m) for m in log_messages)}</pre>
                     </details>
                 </div>
                 """
