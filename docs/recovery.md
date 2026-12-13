@@ -111,7 +111,7 @@ Saved recovery/discovery.json
 
 ### 2. `renames`: renamed or disabled commands (only if you use `rename-command`)
 
-Skip this step if none of your nodes use `rename-command`. See [Renamed commands](#renamed-commands).
+Skip this step if none of your nodes use `rename-command`. It looks for the names the cluster uses (your `pareConfig.py`, its backups and the shipped `pareConfig.py.default`) and verifies them on every node; see [Renamed commands](#renamed-commands).
 
 ### 3. `generate`: write the Paredicma configuration
 
@@ -133,6 +133,8 @@ Writes `recovery/pareConfig.py` and `recovery/pareNodeList.py` (mode 600; the fi
 If the node numbers have a gap (for example 1, 2, 4), the missing position is written as an inactive node so the numbering stays right.
 
 Then copy the two files next to `pare-recover.py` (and into the Paredicma directory you will run the web UI from).
+
+> **Copy them only if your own `pareConfig.py` and `pareNodeList.py` are lost.** If they exist, copying replaces them, together with every setting the tool cannot read from Redis (CPU pinning, the AI settings, the `rename-command` names). If only node config files are missing, you do not need `generate` at all: use [`restore`](#case-1-some-node-configs-are-missing-restore). `generate` prints a warning when your files exist.
 
 ### 4. `check`: permission and data-file pre-flight
 
@@ -228,6 +230,17 @@ This was tested on a 6-node cluster (Ubuntu, Redis 8.4.8, password and AOF on): 
 If your nodes use `rename-command` (for example `CONFIG`, `FLUSHALL` or `DEBUG` renamed or disabled), the new names **cannot be read from Redis**, and a config regenerated without them would make the commands available under their standard names again at the next restart. `renames` handles this. It does not execute the commands: it asks `COMMAND INFO <name>`, which answers for a standard name only while it works, and for a candidate name only when it really is that command.
 
 It checks these commands: `CONFIG`, `FLUSHALL`, `FLUSHDB`, `DEBUG`, `KEYS`, `SHUTDOWN`, `CLUSTER`, `REPLICAOF`, `BGREWRITEAOF`, `MONITOR`.
+
+### Names found automatically
+
+`renames` first tries the names it can find: the `rename-command` lines in your `pareConfig.py`, in any backup of it (`pareConfig.py.bak` and the like) and in the shipped `pareConfig.py.default` (many clusters kept its example names, `aO**3p**qw` and `qw**f0**tU`). Each candidate is only a guess: it is used when **every node** answers to it, and ignored otherwise.
+
+```
+  FLUSHALL       found in pareConfig.py.default and verified on every node: in use
+  FLUSHDB        found in pareConfig.py.default and verified on every node: in use
+```
+
+Only a command whose name cannot be found this way gets a [proposed new name](#you-do-not-know-them).
 
 ### You know the old names
 

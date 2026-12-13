@@ -174,7 +174,12 @@ def cmd_generate(args):
     else:
         print('  no rename-command lines: if any command is renamed or disabled, run the "renames" step first.')
     print('Not discoverable, please review: CPU pinning (pareNodeList.py) and pareServerIp (the manager host).')
-    print('Then copy both files into the Paredicma directory.')
+    if os.path.exists(os.path.join(here(), 'pareConfig.py')):
+        print('NOTE: this directory already has its own pareConfig.py and pareNodeList.py. Do NOT copy these files over '
+              'them unless yours are lost (copying replaces your settings, including CPU pinning and the AI settings).\n'
+              '      If only node config files are missing, you do not need them: run  ./pare-recover.py restore')
+    else:
+        print('Then copy both files into the Paredicma directory.')
     return 0
 
 
@@ -393,6 +398,22 @@ def cmd_restore(args):
 
 # ─────────────────────────────────────────────────── renames ─────────────────────────────────────────────────
 
+def config_sources():
+    """[(label, text)] of the files that may still hold the names the cluster uses: your pareConfig.py, any backup of
+    it (pareConfig.py.bak, ...), and the shipped pareConfig.py.default (whose example names many clusters kept)."""
+    names = ['pareConfig.py'] + sorted(n for n in os.listdir(here())
+                                       if n.startswith('pareConfig.py.') and n != 'pareConfig.py.default')
+    names.append('pareConfig.py.default')
+    sources = []
+    for name in names:
+        try:
+            with open(os.path.join(here(), name), encoding='utf-8', errors='replace') as f:
+                sources.append((name, f.read()))
+        except OSError:
+            pass
+    return sources
+
+
 def cmd_renames(args):
     discovery = rec.load_discovery(args.dir)
     password = get_password()
@@ -407,6 +428,19 @@ def cmd_renames(args):
         return 1
     commands = {cmd: e for cmd, e in known.items() if cmd in detection and detection[cmd]['missing']}
     commands.update({cmd: {'name': name, 'live': True} for cmd, name in supplied.items()})
+    # Before proposing anything new, try the names we can find: the cluster very likely uses the ones in your
+    # pareConfig.py, a backup of it, or the shipped example. A name counts only when every node answers to it.
+    auto = {}
+    unknown = [cmd for cmd, seen in detection.items()
+               if seen['missing'] and not seen['present'] and not commands.get(cmd, {}).get('live')]
+    if unknown:
+        candidates = rec.candidate_renames(config_sources())
+        for cmd in unknown:
+            for name, label in candidates.get(cmd, []):
+                if not rec.verify_supplied(discovery, {cmd: name}, password, args.redis_cli):
+                    commands[cmd] = {'name': name, 'live': True}
+                    auto[cmd] = label
+                    break
     proposed = rec.suggest_renames(detection, set(commands))
     commands.update({cmd: {'name': name, 'live': False} for cmd, name in proposed.items()})
     rec.save_renames(commands, args.dir)
@@ -421,9 +455,11 @@ def cmd_renames(args):
             print(f'  {cmd:<14} missing on {len(seen["missing"])} of {total} nodes: THE NODES DISAGREE '
                   f'(missing: {", ".join(seen["missing"])}). A rename that stopped half way?')
         entry = commands.get(cmd)
-        what = ('in use under a name you supplied (verified)' if entry and entry['live'] else
+        what = (f'found in {auto[cmd]} and verified on every node: in use' if cmd in auto else
+                'in use under a name you supplied (verified)' if entry and entry['live'] else
                 'unknown name: a NEW name was proposed' if entry else 'unknown name')
-        print(f'  {cmd:<14} {what}{" - propagated command, see below" if cmd in rec.PROPAGATED else ""}')
+        in_use = cmd in auto or bool(entry and entry['live'])
+        print(f'  {cmd:<14} {what}{" - propagated command, see below" if cmd in rec.PROPAGATED and not in_use else ""}')
     if not found:
         print('  none. Every probed command answers to its standard name.')
     print(f'Saved {os.path.join(args.dir, "renames.json")} (mode 600; the names are secrets like a password).')

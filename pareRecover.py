@@ -952,6 +952,29 @@ def verify_supplied(discovery, supplied, password, redis_cli='redis-cli'):
     return bad
 
 
+_RENAME_IN_TEXT = re.compile(r'rename-command\s+([A-Za-z][A-Za-z0-9-]{0,31})\s+"([^"\\]*)"')
+
+
+def candidate_renames(sources):
+    """
+    Names the cluster might use, read from the rename-command lines of config files' text (a pareConfig.py in either
+    layout: a multi-line redisParameters or the one-line form with \\n). sources: [(label, text)] most trusted first.
+    Returns {COMMAND: [(name, label)]} without duplicates. These are only candidates: each one is verified on the
+    nodes before it is used.
+    """
+    found = {}
+    for label, text in sources:
+        for cmd, name in _RENAME_IN_TEXT.findall(text):
+            try:
+                cmd, name = valid_rename(cmd, name)
+            except RecoverError:
+                continue
+            names = found.setdefault(cmd, [])
+            if all(name != known for known, _ in names):
+                names.append((name, label))
+    return found
+
+
 def suggest_renames(detection, known):
     """New names for commands that are renamed or disabled on every node and for which no name is known."""
     import secrets

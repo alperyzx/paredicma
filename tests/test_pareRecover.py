@@ -521,6 +521,79 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(self.parse(*step.split(), '--dir', 'x').dir, 'x', step)
 
 
+class FindingNames(unittest.TestCase):
+    MULTI = """redisParameters = '''
+daemonize yes
+rename-command FLUSHALL "aO**3p**qw"
+rename-command FLUSHDB  "qw**f0**tU"
+'''
+"""
+    ONELINE = ("redisParameters = '\\ndaemonize yes\\nrename-command FLUSHALL \"x737a5b1d3521068f\"\\n"
+               "rename-command FLUSHDB \"xf4cf1528485a2909\"\\n'   # REVIEW\n")
+
+    def test_names_are_read_from_either_layout_of_pareConfig(self):
+        found = rec.candidate_renames([('pareConfig.py', self.ONELINE), ('pareConfig.py.bak', self.MULTI),
+                                       ('pareConfig.py.default', self.MULTI)])
+        self.assertEqual(found['FLUSHALL'], [('x737a5b1d3521068f', 'pareConfig.py'), ('aO**3p**qw', 'pareConfig.py.bak')])
+        self.assertEqual([n for n, _ in found['FLUSHDB']], ['xf4cf1528485a2909', 'qw**f0**tU'])    # duplicates once
+        self.assertEqual(rec.candidate_renames([('x', 'rename-command FLUSHALL "a\\"b"\nrename-command X "ok"')])['X'],
+                         [('ok', 'x')])
+        self.assertEqual(rec.candidate_renames([('x', 'rename-command DEBUG ""')]), {'DEBUG': [('', 'x')]})   # disabled
+        self.assertEqual(rec.candidate_renames([('x', 'nothing here')]), {})
+
+    def run_renames(self, sources, working):
+        """cmd_renames against a fake cluster where FLUSHALL answers to 'aO**3p**qw' only."""
+        import argparse
+        import contextlib
+        import io
+        import shutil
+        import tempfile
+        cli = CommandLine.cli
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, True)
+        saved = (rec.load_discovery, rec.detect_renames, rec.verify_supplied, cli.get_password, cli.config_sources)
+        calls = []
+        rec.load_discovery = lambda d: {'nodes': [node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001)]}
+        rec.detect_renames = lambda *a: {c: {'missing': ['a', 'b'] if c in ('FLUSHALL', 'FLUSHDB') else [], 'present': []}
+                                         for c in rec.PROBED}
+        def verify(discovery, names, *args):
+            calls.append(names)
+            return [] if not names or names in [{c: n} for c, n in working] else [f'{c}={n} on h:1' for c, n in names.items()]
+        rec.verify_supplied = verify
+        cli.get_password = lambda: 'pw'
+        cli.config_sources = lambda: sources
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                status = cli.cmd_renames(argparse.Namespace(dir=directory, redis_cli='rc', rename=None))
+        finally:
+            rec.load_discovery, rec.detect_renames, rec.verify_supplied, cli.get_password, cli.config_sources = saved
+        return status, out.getvalue(), rec.load_renames(directory)
+
+    def test_the_names_in_your_files_are_found_and_verified_instead_of_proposing_random_ones(self):
+        # pareConfig.py has random names (a generated file was copied over it): they do not verify, the default does
+        sources = [('pareConfig.py', self.ONELINE), ('pareConfig.py.default', self.MULTI)]
+        status, text, saved = self.run_renames(sources, [('FLUSHALL', 'aO**3p**qw'), ('FLUSHDB', 'qw**f0**tU')])
+        self.assertEqual(status, 0)
+        self.assertEqual(saved['FLUSHALL'], {'name': 'aO**3p**qw', 'live': True})
+        self.assertEqual(saved['FLUSHDB'], {'name': 'qw**f0**tU', 'live': True})
+        self.assertIn('found in pareConfig.py.default and verified on every node: in use', text)
+        self.assertNotIn('NEW name was proposed', text)
+        self.assertNotIn('Proposed names are NEW', text)
+
+    def test_a_proposal_is_made_only_when_nothing_found_verifies(self):
+        status, text, saved = self.run_renames([('pareConfig.py', self.ONELINE)], [])
+        self.assertEqual(status, 0)
+        self.assertFalse(saved['FLUSHALL']['live'])
+        self.assertIn('NEW name was proposed', text)
+
+    def test_only_a_name_that_every_node_answers_to_is_used(self):
+        # one command found, the other not
+        status, text, saved = self.run_renames([('pareConfig.py.default', self.MULTI)], [('FLUSHALL', 'aO**3p**qw')])
+        self.assertTrue(saved['FLUSHALL']['live'])
+        self.assertFalse(saved['FLUSHDB']['live'])
+
+
 class OneProbePerServer(unittest.TestCase):
     def test_a_server_that_cannot_be_reached_is_tried_once_not_once_per_node(self):
         nodes = [node(i, '192.0.2.7', 7000 + i) for i in range(1, 7)]
