@@ -2956,34 +2956,6 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
             results.append(f"Processing slave node {i+1}/{len(slave_nodes)}: {node_display}")
             
             try:
-                # Check if we need to update redis.conf to use new version
-                if redis_version:
-                    results.append(f"Updating node {node_display} configuration to use Redis {redis_version}")
-                    
-                    # Construct the server path for the new Redis version
-                    new_redis_path = f"{redisBinaryBase}redis-{redis_version}/src"
-                    
-                    # Update the configuration file path
-                    conf_file = f"{redisConfigDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}.conf"
-                    
-                    sed_dir = f"s|^dir .*|dir {redisDataDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}/|"
-                    sed_bin = f"s|^server-binary .*|server-binary {new_redis_path}/redis-server|"
-                    # Constant script; the values are separate arguments ($1..$4), never parsed as shell code
-                    update_script = ("sed -i \"$1\" \"$3\" && grep -q '^server-binary' \"$3\" && "
-                                     "sed -i \"$2\" \"$3\" || echo \"$4\" >> \"$3\"")
-                    update_values = [sed_dir, sed_bin, conf_file, f'server-binary {new_redis_path}/redis-server']
-                    if is_local_server(node['ip']):
-                        # Local server
-                        update_status, update_output = runArgs(['sh', '-c', update_script, 'sh'] + update_values)
-                    else:
-                        # Remote server
-                        remote_update = 'sh -c ' + shq(update_script) + ' sh ' + ' '.join(shq(v) for v in update_values)
-                        update_status, update_output = runArgs(sshArgs(node['ip'], remote_update))
-                    if update_status == 0:
-                        results.append(f"<span style='color: green;'>✓ Successfully updated configuration for {node_display}</span>")
-                    else:
-                        results.append(f"<span style='color: orange;'>⚠ Warning: Could not update configuration: {update_output}</span>")
-                
                 # Perform the restart
                 if redis_version:
                     results.append(f"Restarting slave node with Redis {redis_version}: {node_display}")

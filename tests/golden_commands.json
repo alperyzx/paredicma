@@ -438,6 +438,7 @@
   "/opt/rbase/redis-8.0.2/src/redis-cli --cluster create 10.9.0.1:7001 10.9.0.2:7002 10.9.0.1:7003 --cluster-yes -a secret123"
  ],
  "w restart slaves [pwd off]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
   [
    "ssh",
    "-q",
@@ -445,14 +446,21 @@
    "StrictHostKeyChecking no",
    "redisuser@10.9.0.2",
    "-C",
-   "sh -c 'sed -i \"$1\" \"$3\" && grep -q '\"'\"'^server-binary'\"'\"' \"$3\" && sed -i \"$2\" \"$3\" || echo \"$4\" >> \"$3\"' sh 's|^dir .*|dir /opt/data/redisuser_redisN2_P7002/|' 's|^server-binary .*|server-binary /opt/rbase/redis-8.0.2/src/redis-server|' /opt/conf/redisuser_redisN2_P7002.conf 'server-binary /opt/rbase/redis-8.0.2/src/redis-server'"
+   "kill  99999999"
   ],
-  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
-  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"kill  99999999\"",
-  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\"'",
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\""
+  ],
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep redis_version"
  ],
  "w restart slaves [pwd on]": [
+  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
   [
    "ssh",
    "-q",
@@ -460,11 +468,17 @@
    "StrictHostKeyChecking no",
    "redisuser@10.9.0.2",
    "-C",
-   "sh -c 'sed -i \"$1\" \"$3\" && grep -q '\"'\"'^server-binary'\"'\"' \"$3\" && sed -i \"$2\" \"$3\" || echo \"$4\" >> \"$3\"' sh 's|^dir .*|dir /opt/data/redisuser_redisN2_P7002/|' 's|^server-binary .*|server-binary /opt/rbase/redis-8.0.2/src/redis-server|' /opt/conf/redisuser_redisN2_P7002.conf 'server-binary /opt/rbase/redis-8.0.2/src/redis-server'"
+   "kill  99999999"
   ],
-  "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep process_id:",
-  "ssh -q -o \"StrictHostKeyChecking no\"  redisuser@10.9.0.2 -C  \"kill  99999999\"",
-  "ssh -q -o \"StrictHostKeyChecking no\" redisuser@10.9.0.2 -C 'ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\"'",
+  [
+   "ssh",
+   "-q",
+   "-o",
+   "StrictHostKeyChecking no",
+   "redisuser@10.9.0.2",
+   "-C",
+   "ps -ef | grep redis-server | grep 99999999 | grep -v \"grep\""
+  ],
   "/opt/redis/src/redis-cli -h 10.9.0.2 -p 7002 --no-auth-warning -a secret123  info server | grep redis_version"
  ],
  "w runs local [pwd off]": [

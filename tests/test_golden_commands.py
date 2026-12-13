@@ -4,8 +4,8 @@ Shell commands after the hardening:
 * test_commands_equivalent_to_before  - for ordinary values every command is the same as before the hardening
   (tests/golden_commands.json was recorded from the old code). Commands are now argument lists (no local shell);
   they are compared word by word. Intended differences, already applied to the fixture: local pipelines such as
-  'ps -ef | grep ...' are now 'ps -ef' filtered in Python, 'cluster nodes | grep X' is filtered in Python, and the
-  node-config 'sed' rewrite passes its values as separate arguments to a constant script.
+  'ps -ef | grep ...' are now 'ps -ef' filtered in Python and 'cluster nodes | grep X' is filtered in Python.
+  The 'sed' rewrite of a node config in restart-slaves-with-a-version was removed (see below).
 * test_hostile_values_never_execute   - the same functions get values such as '7001;touch /tmp/PWN_golden'. The
   commands they would run are executed for real (ssh replaced by a stub that runs its last argument in a local
   shell, which is what the remote shell does) and no marker file may appear.
