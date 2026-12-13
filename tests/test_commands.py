@@ -68,6 +68,20 @@ class ArgumentListHelpers(unittest.TestCase):
         finally:
             pareFunc.redisPwdAuthentication, pareFunc.redisPwd, pareFunc.redisBinaryDir = saved
 
+    def test_installedRedisServer_comes_from_the_listing(self):
+        import tempfile
+        base = tempfile.mkdtemp() + '/'
+        os.makedirs(base + 'redis-8.4.8/src')
+        open(base + 'redis-8.4.8/src/redis-server', 'w').close()
+        saved = pareFunc.redisBinaryBase
+        try:
+            pareFunc.redisBinaryBase = base
+            self.assertEqual(pareFunc.installedRedisServer('8.4.8'), base + 'redis-8.4.8/src/redis-server')
+            for bad in ('8.4.9', '../etc', '8.4.8/../../x', '8.4.8;touch x', ''):
+                self.assertIsNone(pareFunc.installedRedisServer(bad))
+        finally:
+            pareFunc.redisBinaryBase = saved
+
     def test_localRedisProcess_filters_like_the_old_pipeline(self):
         real = pareFunc.runArgs
         try:

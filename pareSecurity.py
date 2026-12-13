@@ -15,7 +15,21 @@ import traceback
 
 
 class InputError(ValueError):
-    """A request parameter is not acceptable. The message is safe to show to the user."""
+    """
+    A request parameter is not acceptable. The message is safe to show to the user: it is built from fixed
+    text only, and public_message() shows nothing but messages that were produced this way.
+    """
+    known = {}
+
+    def __init__(self, message='Invalid value.'):
+        super().__init__(message)
+        if len(InputError.known) < 500:
+            InputError.known[message] = message
+
+
+def public_message(exc):
+    """The validation message to show for an InputError (anything unknown becomes a generic text)."""
+    return InputError.known.get(str(exc), 'Invalid value.')
 
 
 # ---------------------------------------------------------------------------
@@ -222,5 +236,5 @@ def safe_error(exc, context=''):
     trace = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     print(f'[error {ref}] {context}\n{redact(trace)}', file=sys.stderr, flush=True)
     if isinstance(exc, InputError):
-        return esc(exc)
+        return esc(public_message(exc))
     return f'An internal error occurred (reference {ref}). The details are in the server log.'

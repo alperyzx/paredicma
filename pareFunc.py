@@ -55,7 +55,8 @@ def runArgs(argv, cwd=None, timeout=None):
         done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               universal_newlines=True, timeout=timeout)
     except OSError as e:
-        return 127, str(e)
+        print(f'runArgs: could not start {argv[0] if argv else ""}: {e}', file=sys.stderr, flush=True)   # detail: server log only
+        return 127, 'could not start the program'
     except subprocess.TimeoutExpired:
         return 124, 'command timed out'
     output = done.stdout or ''
@@ -92,6 +93,22 @@ def redisClusterArgs(*args):
     if redisPwdAuthentication == 'on':
         argv += ['-a', str(redisPwd)]
     return argv
+
+
+def installedRedisServer(version):
+    """
+    redis-server of an installed version on THIS server, or None. The path is taken from the directory listing,
+    so only a version that is really installed can ever be started - it is never built from the value itself.
+    """
+    wanted = 'redis-' + str(version)
+    try:
+        names = os.listdir(redisBinaryBase)
+    except OSError:
+        return None
+    for name in names:
+        if name == wanted and os.path.isfile(redisBinaryBase + name + '/src/redis-server'):
+            return redisBinaryBase + name + '/src/redis-server'
+    return None
 
 
 def localRedisProcess(processID, trailing_space=True):
@@ -1960,14 +1977,20 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
     # Build the correct Redis binary path
     redis_binary_path = redisBinaryBase + 'redis-' + redis_version + '/src/redis-server'
     startDir = redisDataDir if (is_local_server(nodeIP) and os.path.isdir(redisDataDir)) else None   # the old 'cd <data dir>;'
+    local_binary = installedRedisServer(redis_version) if is_local_server(nodeIP) else None
 
     if pingredisNode(nodeIP, portNumber):
         logWrite(pareLogFile,
                  bcolors.WARNING + ':: ' + nodeIP + ' :: WARNING !!! redis node  ' + nodeNumber + ' has been  already started. The process was canceled.' + bcolors.ENDC)
     else:
         if is_local_server(nodeIP):
-            if dedicateCore:
-                start_cmd = ['numactl', '--physcpubind=' + dedicateCpuCores, '--localalloc', redis_binary_path, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']
+            if local_binary is None:
+                startResult, startOutput = 127, 'redis-server ' + str(redis_version) + ' is not installed on this server'
+                logWrite(pareLogFile,
+                    bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR starting redis node ' + nodeNumber + ': ' + startOutput + bcolors.ENDC)
+                print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
+            elif dedicateCore:
+                start_cmd = ['numactl', '--physcpubind=' + dedicateCpuCores, '--localalloc', local_binary, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']
                 print(cmdText(start_cmd))  # Print the command for debugging
                 startResult, startOutput = runArgs(start_cmd, cwd=startDir)
 
@@ -1977,7 +2000,7 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                         bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR starting redis node ' + nodeNumber + ': ' + startOutput + bcolors.ENDC)
                     print(bcolors.FAIL + 'Error output: ' + startOutput + bcolors.ENDC)
             else:
-                start_cmd = [redis_binary_path, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']
+                start_cmd = [local_binary, redisConfigDir + 'node' + nodeNumber + '/redisN' + nodeNumber + '_P' + portNumber + '.conf']
                 print(cmdText(start_cmd))  # Print the command for debugging
                 startResult, startOutput = runArgs(start_cmd, cwd=startDir)
 
@@ -2041,7 +2064,7 @@ def startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores,redis_version=Non
                                 bcolors.FAIL + 'ERROR: Redis server binary does not exist: ' + redis_binary_path + bcolors.ENDC)
 
                     # Try to get more info by running redis-server with the config directly
-                    check_cmd = [redis_binary_path, config_path, '--test-conf']
+                    check_cmd = [local_binary or redis_binary_path, config_path, '--test-conf']
                     logWrite(pareLogFile,
                             bcolors.BOLD + 'Running config check: ' + cmdText(check_cmd) + bcolors.ENDC)
                     check_status, check_output = runArgs(check_cmd)

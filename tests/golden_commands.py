@@ -100,6 +100,7 @@ def configure(password):
     setall('check_redis_module_requirements', lambda *a, **k: {'ok': True, 'message': ''})
     setall('check_redis_compile_requirements_remote', lambda *a, **k: {'ok': True, 'missing_required': [], 'missing_optional': [], 'message': ''})
     setall('redisBuildSucceeded', lambda *a, **k: True)
+    setall('installedRedisServer', lambda version: '/opt/rbase/redis-%s/src/redis-server' % version)
     setall('slaveORMasterNode', lambda ip, port: 'S' if ip == REMOTE else 'M')
 
 

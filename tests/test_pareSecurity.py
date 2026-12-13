@@ -195,6 +195,14 @@ class Errors(unittest.TestCase):
     def test_input_error_is_shown_as_is(self):
         self.assertEqual(s.safe_error(s.InputError('Invalid port.')), 'Invalid port.')
 
+    def test_public_message_only_shows_validator_messages(self):
+        self.assertEqual(s.public_message(s.InputError('Invalid port.')), 'Invalid port.')
+        self.assertEqual(s.public_message(ValueError('<script>alert(1)</script>')), 'Invalid value.')
+        self.assertEqual(s.public_message(Exception('secret /etc/path')), 'Invalid value.')
+        with self.assertRaises(s.InputError) as ctx:
+            s.valid_port('99999')
+        self.assertEqual(s.public_message(ctx.exception), 'Invalid port.')
+
     def test_redact_patterns(self):
         self.assertNotIn('hunter2', s.redact('cmd -a hunter2 --no-auth-warning'))
         self.assertNotIn('hunter2', s.redact('requirepass "hunter2"'))

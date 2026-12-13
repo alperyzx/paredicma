@@ -53,8 +53,8 @@ def validated(kind="html", **rules):
     def decorate(fn):
         def reject(error):
             if kind == "json":
-                return JSONResponse({"error": str(error)}, status_code=400)
-            return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.esc(error)}</p></div>')
+                return JSONResponse({"error": sec.public_message(error)}, status_code=400)
+            return HTMLResponse(content=f'<div class="response-container error-message"><p>Error: {sec.esc(sec.public_message(error))}</p></div>')
 
         def clean(kwargs):
             for name, rule in rules.items():

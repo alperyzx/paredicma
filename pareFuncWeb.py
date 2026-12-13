@@ -744,7 +744,7 @@ def node_action_wv(redisNode, action, confirmed=False):
             return f"<p style='color: red;'>Error {action_gerund} node {sec.esc(redisNode)}: {sec.safe_error(e)}</p><pre>{log_output_error}</pre>"
 
     except Exception as e:
-        return f"<p style='color: red;'>An unexpected error occurred: {e}</p>"
+        return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
 
     finally:
         if 'action_lower' in locals() and action_lower == 'restart':
@@ -868,7 +868,7 @@ def switch_master_slave_wv(redisNode):
             logWrite = original_logWrite
             # Format captured logs even in case of error
             log_output_error = sec.esc("\n".join(log_messages)).replace("\n", "<br>")
-            return f"<p style='color: red;'>Error during master/slave switch: {e}</p><pre>{log_output_error}</pre>"
+            return f"<p style='color: red;'>Error during master/slave switch: {sec.safe_error(e)}</p><pre>{log_output_error}</pre>"
 
     except Exception as e:
         return f"<p style='color: red;'>An unexpected error occurred: {sec.safe_error(e)}</p>"
@@ -1276,7 +1276,7 @@ def execute_command_wv(command, only_masters=False, wait_seconds=0, cluster_mode
     try:
         redis_command = sec.redis_args(command)
     except sec.InputError as e:
-        return f"<p style='color: red;'>Error: {sec.esc(e)}</p>"
+        return f"<p style='color: red;'>Error: {sec.esc(sec.public_message(e))}</p>"
 
     if only_masters and cluster_mode:
         return "<p style='color: red;'>Error: choose either master-only mode or cluster mode, not both.</p>"
@@ -1552,7 +1552,7 @@ def add_delete_node_wv(operation, node_info=None):
                 nodeType = sec.valid_choice(nodeType, ('master', 'slave-specific'), 'node type')
                 masterID = sec.valid_node_id(masterID) if masterID else ''
             except sec.InputError as e:
-                return f"<p style='color: red;'>Error: {sec.esc(e)}</p>"
+                return f"<p style='color: red;'>Error: {sec.esc(sec.public_message(e))}</p>"
 
             # Input validation
             if not validIP(serverIP):
@@ -1917,7 +1917,7 @@ def add_delete_node_wv(operation, node_info=None):
                         return f"""
                         <div>
                             <p style='color: orange;'>Node was deleted from cluster, but failed to update config file</p>
-                            <p>Error: {str(config_error)}</p>
+                            <p>Error: {sec.safe_error(config_error)}</p>
                             <p>You may need to manually update the pareNodeList.py file.</p>
                             <h4>Deletion Details:</h4>
                             <pre style='padding: 10px; overflow-x: auto;'>{log_output}</pre>
@@ -2235,7 +2235,7 @@ def download_redis_version_wv(redis_filename: str):
     try:
         redis_filename = sec.valid_download_name(redis_filename)
     except sec.InputError as e:
-        return f"<div class=\"error-message\"><p>{sec.esc(e)}</p></div>"
+        return f"<div class=\"error-message\"><p>{sec.esc(sec.public_message(e))}</p></div>"
     base_url = "https://download.redis.io/releases/"
     download_url = f"{base_url}{redis_filename}"
     # Tarballs are kept under redisBinaryBase, not in the working directory
@@ -3390,7 +3390,7 @@ def get_available_redis_versions_wv():
             'compiled': [],
             'tarballs': [],
             'current': redisVersion,
-            'error': str(e)
+            'error': sec.safe_error(e)
         }
 
 
@@ -3812,7 +3812,7 @@ def validate_cluster_nodes_wv():
         trace = traceback.format_exc()
         return {
             'valid': False,
-            'errors': [str(e)],
+            'errors': [sec.safe_error(e)],
             'html': f"""
             <div class="error-message">
                 <h4>❌ Validation Error</h4>
@@ -4185,7 +4185,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                     <div class="error-box">
                         <strong>Errors:</strong>
                         <ul>
-                            {''.join(f'<li>{e}</li>' for e in errors)}
+                            {''.join(f'<li>{sec.esc(e)}</li>' for e in errors)}
                         </ul>
                     </div>
                 </div>
@@ -4416,7 +4416,7 @@ def compile_redis_wv(tar_file, version, with_modules=None):
     except Exception as e:
         return {
             'success': False,
-            'message': str(e)
+            'message': sec.safe_error(e)
         }
 
 
@@ -4532,7 +4532,7 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
     except Exception as e:
         return {
             'success': False,
-            'message': str(e)
+            'message': sec.safe_error(e)
         }
 
 
@@ -4586,7 +4586,7 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
     except Exception as e:
         return {
             'success': False,
-            'message': str(e)
+            'message': sec.safe_error(e)
         }
 
 
@@ -4769,7 +4769,7 @@ def ai_cluster_health_wv(thinking: bool = False) -> str:
     except ImportError:
         return '<div class="error-box">pareAI module not found. Ensure pareAI.py is in the project directory.</div>'
     except Exception as e:
-        return '<div class="error-box">AI cluster analysis failed: ' + str(e) + '</div>'
+        return '<div class="error-box">AI cluster analysis failed: ' + sec.safe_error(e) + '</div>'
 
 
 def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = False) -> str:
@@ -4827,4 +4827,4 @@ def ai_log_analysis_wv(redisNode: str, line_count: int = 200, thinking: bool = F
     except ImportError:
         return '<div class="error-box">pareAI module not found. Ensure pareAI.py is in the project directory.</div>'
     except Exception as e:
-        return '<div class="error-box">AI log analysis failed: ' + str(e) + '</div>'
+        return '<div class="error-box">AI log analysis failed: ' + sec.safe_error(e) + '</div>'
