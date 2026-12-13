@@ -451,374 +451,7 @@ def list_nodes():
             media_type="text/html"
         )
 
-    # Prepare data structures - now organize by master with their replicas
-    masters = {}  # master_id -> {address, node_id, slots, replicas: []}
-    down_nodes = []
-    unknown_nodes = []
-
-    # First pass: identify all masters
-    for line in output.strip().split('\n'):
-        parts = line.split()
-        if len(parts) < 8:
-            continue
-
-        node_id = parts[0]
-        address = parts[1].split('@')[0]
-        role_status = parts[2]
-        
-        is_master = "master" in role_status
-        is_fail = "fail" in role_status or ("disconnected" in parts[7] if len(parts) > 7 else False)
-
-        if is_master and not is_fail:
-            # Extract slot range if available
-            slots = ' '.join([p for p in parts[8:] if '-' in p or p.isdigit()]) if len(parts) > 8 else ''
-            masters[node_id] = {
-                'address': address,
-                'node_id': node_id,
-                'slots': slots,
-                'replicas': []
-            }
-
-    # Second pass: assign slaves to their masters and identify down/unknown nodes
-    for line in output.strip().split('\n'):
-        parts = line.split()
-        if len(parts) < 8:
-            continue
-
-        node_id = parts[0]
-        address = parts[1].split('@')[0]
-        role_status = parts[2]
-        
-        is_master = "master" in role_status
-        is_slave = "slave" in role_status
-        is_fail = "fail" in role_status or ("disconnected" in parts[7] if len(parts) > 7 else False)
-
-        if is_fail:
-            master_id = parts[3] if len(parts) > 3 and is_slave else None
-            role = "slave" if is_slave else "master" if is_master else "unknown"
-            down_nodes.append({
-                'address': address,
-                'node_id': node_id,
-                'master_id': master_id if master_id and master_id != '-' else None,
-                'role': role
-            })
-        elif is_slave:
-            master_id = parts[3] if len(parts) > 3 else None
-            if master_id and master_id in masters:
-                masters[master_id]['replicas'].append({
-                    'address': address,
-                    'node_id': node_id
-                })
-        elif not is_master:
-            unknown_nodes.append({
-                'address': address,
-                'node_id': node_id
-            })
-
-    # Generate HTML with side-by-side master/replica layout
-    html = f"""
-    {css_style}
-    <style>
-        .node-card {{
-            border: 1px solid #ddd;
-            border-radius: 8px;
-            margin-bottom: 15px;
-            overflow: hidden;
-            background: #fff;
-        }}
-        .master-header {{
-            background: linear-gradient(135deg, #2196F3 0%, #1976D2 100%);
-            color: white;
-            padding: 12px 15px;
-            font-weight: bold;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }}
-        .master-address {{
-            font-size: 1.1em;
-            color: #ffffff;
-            text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
-        }}
-        .master-id {{
-            font-size: 0.85em;
-            opacity: 1;
-            font-family: monospace;
-            color: rgba(255, 255, 255, 0.92);
-            text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
-        }}
-        .slot-info {{
-            font-size: 0.85em;
-            background: rgba(255,255,255,0.2);
-            padding: 3px 8px;
-            border-radius: 4px;
-            color: #ffffff;
-            text-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
-        }}
-        .replicas-container {{
-            padding: 10px 15px;
-            background: #f9f9f9;
-        }}
-        .replica-row {{
-            display: flex;
-            align-items: center;
-            padding: 8px 10px;
-            margin: 5px 0;
-            background: #fff;
-            border: 1px solid #e0e0e0;
-            border-left: 4px solid #4CAF50;
-            border-radius: 4px;
-        }}
-        .replica-icon {{
-            color: #4CAF50;
-            margin-right: 10px;
-            font-size: 1.2em;
-        }}
-        .replica-address {{
-            flex-grow: 1;
-            font-weight: 500;
-            color: #2b2b2b;
-        }}
-        .replica-id {{
-            font-size: 0.85em;
-            color: #4f4f4f;
-            font-family: monospace;
-        }}
-        .no-replicas {{
-            color: #666;
-            font-style: italic;
-            padding: 10px;
-        }}
-        .down-section, .unknown-section {{
-            margin-top: 20px;
-            padding: 15px;
-            border-radius: 8px;
-        }}
-        .down-section {{
-            background: #ffebee;
-            border: 1px solid #ffcdd2;
-        }}
-        .unknown-section {{
-            background: #f5f5f5;
-            border: 1px solid #e0e0e0;
-        }}
-        .section-title {{
-            font-weight: bold;
-            margin-bottom: 10px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }}
-        .down-section .section-title {{
-            color: #c62828;
-        }}
-        .unknown-section .section-title {{
-            color: #757575;
-        }}
-        .down-node, .unknown-node {{
-            padding: 8px 12px;
-            margin: 5px 0;
-            border-radius: 4px;
-            font-size: 0.95em;
-        }}
-        .down-node {{
-            background: #fff;
-            border-left: 4px solid #f44336;
-        }}
-        .unknown-node {{
-            background: #fff;
-            border-left: 4px solid #9e9e9e;
-        }}
-        .summary-bar {{
-            display: flex;
-            gap: 20px;
-            padding: 15px;
-            background: #e3f2fd;
-            border-radius: 8px;
-            margin-bottom: 20px;
-            flex-wrap: wrap;
-        }}
-        .summary-item {{
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }}
-        .summary-count {{
-            font-size: 1.5em;
-            font-weight: bold;
-            text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
-        }}
-        .summary-label {{
-            color: #404040;
-        }}
-        @media (prefers-color-scheme: dark) {{
-            .node-card {{
-                background: #1e1e1e;
-                border-color: #444;
-            }}
-            .master-header {{
-                background: linear-gradient(135deg, #1565C0 0%, #0D47A1 100%);
-            }}
-            .master-address,
-            .master-id,
-            .slot-info {{
-                color: #ffffff;
-            }}
-            .replicas-container {{
-                background: #252525;
-            }}
-            .replica-row {{
-                background: #1e1e1e;
-                border-color: #444;
-            }}
-            .replica-address {{
-                color: #e8e8e8;
-            }}
-            .replica-id {{
-                color: #aaa;
-            }}
-            .no-replicas {{
-                color: #bdbdbd;
-            }}
-            .down-section {{
-                background: #2d1a1a;
-                border-color: #5c2828;
-            }}
-            .unknown-section {{
-                background: #252525;
-                border-color: #444;
-            }}
-            .down-node, .unknown-node {{
-                background: #1e1e1e;
-            }}
-            .summary-bar {{
-                background: #1a3a5c;
-            }}
-            .summary-label {{
-                color: #d7d7d7;
-            }}
-        }}
-        html[data-theme="dark"] .node-card {{ background: #1e1e1e; border-color: #444; }}
-        html[data-theme="dark"] .master-header {{ background: linear-gradient(135deg, #1565C0 0%, #0D47A1 100%); }}
-        html[data-theme="dark"] .master-address,
-        html[data-theme="dark"] .master-id,
-        html[data-theme="dark"] .slot-info {{ color: #ffffff; }}
-        html[data-theme="dark"] .replicas-container {{ background: #252525; }}
-        html[data-theme="dark"] .replica-row {{ background: #1e1e1e; border-color: #444; }}
-        html[data-theme="dark"] .replica-address {{ color: #e8e8e8; }}
-        html[data-theme="dark"] .replica-id {{ color: #aaa; }}
-        html[data-theme="dark"] .no-replicas {{ color: #bdbdbd; }}
-        html[data-theme="dark"] .down-section {{ background: #2d1a1a; border-color: #5c2828; }}
-        html[data-theme="dark"] .unknown-section {{ background: #252525; border-color: #444; }}
-        html[data-theme="dark"] .down-node, html[data-theme="dark"] .unknown-node {{ background: #1e1e1e; }}
-        html[data-theme="dark"] .summary-bar {{ background: #1a3a5c; }}
-        html[data-theme="dark"] .summary-label {{ color: #d7d7d7; }}
-        html[data-theme="light"] .node-card {{ background: #fff !important; border-color: #ddd !important; }}
-        html[data-theme="light"] .master-header {{ background: linear-gradient(135deg, #2196F3 0%, #1976D2 100%) !important; }}
-        html[data-theme="light"] .master-address,
-        html[data-theme="light"] .master-id,
-        html[data-theme="light"] .slot-info {{ color: #ffffff !important; }}
-        html[data-theme="light"] .replicas-container {{ background: #f9f9f9 !important; }}
-        html[data-theme="light"] .replica-row {{ background: #fff !important; border-color: #e0e0e0 !important; }}
-        html[data-theme="light"] .replica-address {{ color: #2b2b2b !important; }}
-        html[data-theme="light"] .replica-id {{ color: #4f4f4f !important; }}
-        html[data-theme="light"] .no-replicas {{ color: #666 !important; }}
-        html[data-theme="light"] .down-section {{ background: #ffebee !important; border-color: #ffcdd2 !important; }}
-        html[data-theme="light"] .unknown-section {{ background: #f5f5f5 !important; border-color: #e0e0e0 !important; }}
-        html[data-theme="light"] .down-node, html[data-theme="light"] .unknown-node {{ background: #fff !important; }}
-        html[data-theme="light"] .summary-bar {{ background: #e3f2fd !important; }}
-        html[data-theme="light"] .summary-label {{ color: #404040 !important; }}
-    </style>
-    <html>
-    <title>Node List</title>
-    <body>
-        <h2>Cluster Node Status</h2>
-        
-        <div class="summary-bar">
-            <div class="summary-item">
-                <span class="summary-count" style="color: #2196F3;">{len(masters)}</span>
-                <span class="summary-label">Masters</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-count" style="color: #4CAF50;">{sum(len(m['replicas']) for m in masters.values())}</span>
-                <span class="summary-label">Replicas</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-count" style="color: #f44336;">{len(down_nodes)}</span>
-                <span class="summary-label">Down</span>
-            </div>
-        </div>
-    """
-
-    # Generate cards for each master with its replicas
-    for master_id, master in masters.items():
-        replicas_html = ""
-        if master['replicas']:
-            for replica in master['replicas']:
-                replicas_html += f"""
-                <div class="replica-row">
-                    <span class="replica-icon">↳</span>
-                    <span class="replica-address">{replica['address']}</span>
-                    <span class="replica-id">{replica['node_id']}</span>
-                </div>
-                """
-        else:
-            replicas_html = '<div class="no-replicas">No replicas</div>'
-
-        html += f"""
-        <div class="node-card">
-            <div class="master-header">
-                <div>
-                    <div class="master-address">🔷 {master['address']}</div>
-                    <div class="master-id">{master['node_id']}</div>
-                </div>
-                <div class="slot-info">{master['slots'] if master['slots'] else 'No slots'}</div>
-            </div>
-            <div class="replicas-container">
-                {replicas_html}
-            </div>
-        </div>
-        """
-
-    # Add down nodes section if any
-    if down_nodes:
-        html += """
-        <div class="down-section">
-            <div class="section-title">❌ Down Nodes</div>
-        """
-        for node in down_nodes:
-            role_info = ""
-            if node['role'] == 'slave' and node['master_id']:
-                role_info = f" (Was replica of {node['master_id']})"
-            elif node['role'] == 'master':
-                role_info = " (Was master)"
-            html += f"""
-            <div class="down-node">
-                {node['address']} <span style="color: #999;">({node['node_id']}){role_info}</span>
-            </div>
-            """
-        html += "</div>"
-
-    # Add unknown nodes section if any
-    if unknown_nodes:
-        html += """
-        <div class="unknown-section">
-            <div class="section-title">❓ Unknown Status</div>
-        """
-        for node in unknown_nodes:
-            html += f"""
-            <div class="unknown-node">
-                {node['address']} <span style="color: #999;">({node['node_id']})</span>
-            </div>
-            """
-        html += "</div>"
-
-    html += """
-    </body>
-    </html>
-    """
-
-    return Response(content=html, media_type="text/html")
+    return HTMLResponse(content=node_list_html_wv(output))
 
 
 # Define the node-info endpoint
@@ -1306,6 +939,12 @@ css_style = """
         /* Monitor specific colors */
         .monitor-button, .monitor-nav { background-color: #4f4f4f; }
         .monitor-button:hover, .monitor-nav:hover { background-color: #3f3f3f; }
+        /* Section toolbar: a refresh button at the top right of a section */
+        .section-toolbar { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-bottom: 8px; }
+        .section-toolbar-main { flex: 1; min-width: 0; }
+        .section-updated { font-size: 0.85em; opacity: 0.7; }
+        .refresh-button { padding: 4px 12px; margin: 0; font-size: 13px; }
+        .refresh-button:disabled { opacity: 0.55; cursor: wait; }
         /* Manager specific colors */
         .manager-button, .manager-nav { background-color: #001f3f; }
         .manager-button:hover, .manager-nav:hover { background-color: #001a35; }
@@ -2469,12 +2108,14 @@ async def monitor():
         <div id="ping-nodes-result" style="margin-top: 10px;"></div>
     </div>
 
-    <button class="collapsible">2 - List Nodes</button>
+    <button class="collapsible" data-on-open="fetchListNodes">2 - List Nodes</button>
     <div class="content">
-        <div class="button-container">
-            <button class="monitor-button" onclick="fetchListNodes()">List Nodes</button>
+        <div class="section-toolbar">
+            <div id="list-nodes-summary" class="section-toolbar-main"></div>
+            <span id="list-nodes-updated" class="section-updated"></span>
+            <button id="list-nodes-refresh" class="monitor-button refresh-button" onclick="fetchListNodes()" title="Refresh the node list">&#8635; Refresh</button>
         </div>
-        <div id="list-nodes-result" style="margin-top: 10px;"></div>
+        <div id="list-nodes-result"></div>
     </div>
 
     <button class="collapsible">3 - Node Info</button>
@@ -2556,11 +2197,30 @@ async def monitor():
             button.addEventListener("click", function() {{
                 this.classList.toggle("active");
                 const content = this.nextElementSibling;
-                if (content.style.display === "block") {{
-                    content.style.display = "none";
-                }} else {{
-                    content.style.display = "block";
-                }}
+                const opening = content.style.display !== "block";
+                content.style.display = opening ? "block" : "none";
+                // a section can name a function to run each time it is opened (data-on-open)
+                const onOpen = this.dataset.onOpen;
+                if (opening && onOpen && typeof window[onOpen] === 'function') window[onOpen]();
+            }});
+        }});
+
+        // Click a node ID in the node list to copy it (works without HTTPS, where navigator.clipboard is missing)
+        function copyText(text) {{
+            if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+            const box = document.createElement('textarea');
+            box.value = text; box.style.position = 'fixed'; box.style.opacity = '0';
+            document.body.appendChild(box); box.select();
+            try {{ document.execCommand('copy'); }} finally {{ document.body.removeChild(box); }}
+            return Promise.resolve();
+        }}
+        document.addEventListener('click', function(event) {{
+            const el = event.target.closest('.nl-copy');
+            if (!el) return;
+            copyText(el.dataset.id).then(function() {{
+                const old = el.title; el.title = 'Copied!';
+                el.style.outline = '2px solid #4CAF50';
+                setTimeout(function() {{ el.title = old; el.style.outline = ''; }}, 900);
             }});
         }});
 
@@ -2576,14 +2236,27 @@ async def monitor():
         }}
 
         function fetchListNodes() {{
+            const result = document.getElementById('list-nodes-result');
+            const button = document.getElementById('list-nodes-refresh');
+            const updated = document.getElementById('list-nodes-updated');
+            const summary = document.getElementById('list-nodes-summary');
+            button.disabled = true;
+            if (!result.innerHTML.trim()) result.innerHTML = '<p>Loading...</p>';   // keep the old list while refreshing
             fetch('{APP_PREFIX}/monitor/list-nodes/')
                 .then(response => response.text())
                 .then(data => {{
-                    document.getElementById('list-nodes-result').innerHTML = data;
+                    result.innerHTML = data;
+                    // the masters / replicas / down counts go on the toolbar line, next to the refresh button
+                    const bar = result.querySelector('.nl-summary');
+                    summary.innerHTML = '';
+                    if (bar) summary.appendChild(bar);
+                    updated.textContent = 'Updated ' + new Date().toLocaleTimeString();
                 }})
                 .catch(error => {{
-                    document.getElementById('list-nodes-result').innerHTML = "<p style='color: red;'>Error fetching list nodes: " + error + "</p>";
-                }});
+                    summary.innerHTML = '';
+                    result.innerHTML = "<p style='color: red;'>Error fetching list nodes: " + error + "</p>";
+                }})
+                .finally(() => {{ button.disabled = false; }});
         }}
 
         function fetchNodeInfo(event) {{

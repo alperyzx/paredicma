@@ -97,6 +97,120 @@ def is_local_server(serverIP):
     return False
 
 
+NODE_LIST_CSS = """
+<style>
+.node-list, .section-toolbar { --nl-card:#fff; --nl-border:#d9d9d9; --nl-chip:#f4f6f8; --nl-chip-border:#e0e0e0; --nl-text:#2b2b2b;
+             --nl-muted:#5a5a5a; --nl-bar:#e3f2fd; --nl-head1:#2196F3; --nl-head2:#1976D2; --nl-down-bg:#ffebee;
+             --nl-down-border:#ffcdd2; --nl-down-text:#c62828; --nl-unk-bg:#f5f5f5; --nl-unk-border:#e0e0e0; }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .node-list, html:not([data-theme="light"]) .section-toolbar { --nl-card:#1e1e1e; --nl-border:#444; --nl-chip:#2a2a2a; --nl-chip-border:#444;
+             --nl-text:#e8e8e8; --nl-muted:#aaa; --nl-bar:#1a3a5c; --nl-head1:#1565C0; --nl-head2:#0D47A1;
+             --nl-down-bg:#2d1a1a; --nl-down-border:#5c2828; --nl-down-text:#ef9a9a; --nl-unk-bg:#252525; --nl-unk-border:#444; }
+}
+html[data-theme="dark"] .node-list, html[data-theme="dark"] .section-toolbar { --nl-card:#1e1e1e; --nl-border:#444; --nl-chip:#2a2a2a; --nl-chip-border:#444;
+             --nl-text:#e8e8e8; --nl-muted:#aaa; --nl-bar:#1a3a5c; --nl-head1:#1565C0; --nl-head2:#0D47A1;
+             --nl-down-bg:#2d1a1a; --nl-down-border:#5c2828; --nl-down-text:#ef9a9a; --nl-unk-bg:#252525; --nl-unk-border:#444; }
+.node-list { font-size: 0.9em; color: var(--nl-text); }
+.nl-summary { display:flex; gap:18px; padding:6px 12px; background:var(--nl-bar); border-radius:6px; margin-bottom:8px; flex-wrap:wrap; }
+.nl-summary b { font-size:1.15em; margin-right:4px; }
+.section-toolbar .nl-summary { margin-bottom:0; flex:1; }   /* the bar sits in the toolbar next to the refresh button */
+.nl-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:8px; }
+.nl-card { border:1px solid var(--nl-border); border-radius:6px; background:var(--nl-card); overflow:hidden; }
+.nl-head { display:flex; align-items:center; gap:8px; padding:4px 10px; color:#fff;
+           background:linear-gradient(135deg, var(--nl-head1) 0%, var(--nl-head2) 100%); }
+.nl-addr { font-weight:bold; text-shadow:0 1px 1px rgba(0,0,0,.25); }
+.nl-id { font-family:monospace; font-size:.85em; opacity:.92; }
+.nl-slots { margin-left:auto; font-size:.82em; background:rgba(255,255,255,.22); padding:1px 7px; border-radius:4px; white-space:nowrap; }
+.nl-replicas { display:flex; flex-wrap:wrap; gap:5px; padding:5px 8px; }
+.nl-chip { display:inline-flex; align-items:center; gap:6px; padding:2px 8px; border:1px solid var(--nl-chip-border);
+           border-left:3px solid #4CAF50; border-radius:4px; background:var(--nl-chip); color:var(--nl-text); }
+.nl-chip small { font-family:monospace; color:var(--nl-muted); }
+.nl-none { color:var(--nl-muted); font-style:italic; padding:1px 2px; }
+.nl-copy { cursor:pointer; }
+.nl-copy:hover { text-decoration:underline; }
+.nl-problem { margin-top:8px; padding:6px 10px; border-radius:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.nl-down { background:var(--nl-down-bg); border:1px solid var(--nl-down-border); }
+.nl-down b { color:var(--nl-down-text); }
+.nl-down .nl-chip { border-left-color:#f44336; }
+.nl-unknown { background:var(--nl-unk-bg); border:1px solid var(--nl-unk-border); }
+.nl-unknown .nl-chip { border-left-color:#9e9e9e; }
+</style>
+"""
+
+
+def node_list_html_wv(cluster_nodes_output):
+    """
+    Compact HTML for the Monitor "List Nodes" section, built from the CLUSTER NODES output:
+    one two-line card per master (address and slot range, replicas as inline chips), and one-line lists for
+    down and unknown nodes. Node IDs are shortened; the full ID is in the tooltip and is copied on click.
+    """
+    masters, down_nodes, unknown_nodes = {}, [], []
+    lines = [l.split() for l in str(cluster_nodes_output).strip().split('\n')]
+    lines = [p for p in lines if len(p) >= 8]
+
+    def failed(parts):
+        return 'fail' in parts[2] or 'disconnected' in parts[7]
+
+    for parts in lines:                      # masters first
+        if 'master' in parts[2] and not failed(parts):
+            slots = ' '.join(p for p in parts[8:] if '-' in p or p.isdigit())
+            masters[parts[0]] = {'address': parts[1].split('@')[0], 'node_id': parts[0], 'slots': slots, 'replicas': []}
+
+    for parts in lines:                      # then replicas, down and unknown nodes
+        node_id, address, role = parts[0], parts[1].split('@')[0], parts[2]
+        is_master, is_slave = 'master' in role, 'slave' in role
+        if failed(parts):
+            master_id = parts[3] if is_slave and parts[3] != '-' else None
+            down_nodes.append({'address': address, 'node_id': node_id, 'master_id': master_id,
+                               'role': 'slave' if is_slave else 'master' if is_master else 'unknown'})
+        elif is_slave:
+            if parts[3] in masters:
+                masters[parts[3]]['replicas'].append({'address': address, 'node_id': node_id})
+        elif not is_master:
+            unknown_nodes.append({'address': address, 'node_id': node_id})
+
+    def short(node_id):
+        return sec.esc(node_id[:8]) + '…'
+
+    def first_slot(master):
+        match = re.match(r'(\d+)', master['slots'])
+        return int(match.group(1)) if match else 10 ** 6
+
+    html = NODE_LIST_CSS + '<div class="node-list">'
+    html += (f'<div class="nl-summary"><span><b style="color:#2196F3">{len(masters)}</b>masters</span>'
+             f'<span><b style="color:#4CAF50">{sum(len(m["replicas"]) for m in masters.values())}</b>replicas</span>'
+             f'<span><b style="color:#f44336">{len(down_nodes)}</b>down</span></div>')
+    html += '<div class="nl-grid">'
+    for master in sorted(masters.values(), key=lambda m: (first_slot(m), m['address'])):
+        chips = ''.join(
+            f'<span class="nl-chip nl-copy" data-id="{sec.esc(r["node_id"])}" title="{sec.esc(r["node_id"])} (click to copy)">'
+            f'↳ {sec.esc(r["address"])}<small>{short(r["node_id"])}</small></span>'
+            for r in sorted(master['replicas'], key=lambda r: r['address'])
+        ) or '<span class="nl-none">no replicas</span>'
+        html += (f'<div class="nl-card"><div class="nl-head">'
+                 f'<span class="nl-addr">🔷 {sec.esc(master["address"])}</span>'
+                 f'<span class="nl-id nl-copy" data-id="{sec.esc(master["node_id"])}" title="{sec.esc(master["node_id"])} (click to copy)">{short(master["node_id"])}</span>'
+                 f'<span class="nl-slots">{sec.esc(master["slots"]) if master["slots"] else "No slots"}</span></div>'
+                 f'<div class="nl-replicas">{chips}</div></div>')
+    html += '</div>'
+
+    if down_nodes:
+        chips = ''
+        for node in down_nodes:
+            note = (f' (was replica of {short(node["master_id"])})' if node['role'] == 'slave' and node['master_id']
+                    else ' (was master)' if node['role'] == 'master' else '')
+            chips += (f'<span class="nl-chip nl-copy" data-id="{sec.esc(node["node_id"])}" title="{sec.esc(node["node_id"])} (click to copy)">'
+                      f'{sec.esc(node["address"])}<small>{short(node["node_id"])}{note}</small></span>')
+        html += f'<div class="nl-problem nl-down"><b>❌ Down ({len(down_nodes)})</b>{chips}</div>'
+    if unknown_nodes:
+        chips = ''.join(
+            f'<span class="nl-chip nl-copy" data-id="{sec.esc(n["node_id"])}" title="{sec.esc(n["node_id"])} (click to copy)">'
+            f'{sec.esc(n["address"])}<small>{short(n["node_id"])}</small></span>' for n in unknown_nodes)
+        html += f'<div class="nl-problem nl-unknown"><b>❓ Unknown ({len(unknown_nodes)})</b>{chips}</div>'
+    return html + '</div>'
+
+
+
 def nodeInfo_wv(redisNode, cmd):
     nodeIP, nodePort = sec.split_node(redisNode)
     cmd = sec.valid_choice(cmd, sec.INFO_SECTIONS, 'info section', lower=True)
