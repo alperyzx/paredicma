@@ -6033,25 +6033,18 @@ async def maker():
     cluster_status_msg = "A cluster already exists. Remove 'paredicma.done' to recreate." if cluster_exists else "No cluster exists. Ready to create a new cluster."
     create_btn_disabled = "disabled" if cluster_exists else ""
 
-    # Get available Redis versions
-    from pareFuncWeb import get_available_redis_versions_wv
-    versions_info = get_available_redis_versions_wv()
-    compiled_versions = versions_info.get('compiled', [])
-    tarball_versions = versions_info.get('tarballs', [])
-    current_version = versions_info.get('current', redisVersion)
-    
-    # Build version options for the dropdown
-    version_options = f'<option value="{current_version}" selected>{current_version} (configured)</option>'
-    
-    # Add compiled versions (excluding current)
-    for v in compiled_versions:
-        if v != current_version:
-            version_options += f'<option value="{v}">{v} (compiled)</option>'
-    
-    # Add tarball versions that aren't compiled yet
-    for v in tarball_versions:
-        if v not in compiled_versions and v != current_version:
-            version_options += f'<option value="{v}">{v} (needs compilation)</option>'
+    # The version list shows the compiled binaries in the binary base directory
+    from pareFuncWeb import list_compiled_redis_versions_wv
+    compiled_versions = list_compiled_redis_versions_wv()
+    if compiled_versions:
+        version_options = ''.join(
+            f'<option value="{sec.esc(c["version"])}"{" selected" if c["version"] == redisVersion else ""}>'
+            f'{sec.esc(c["version"])}{" (configured)" if c["version"] == redisVersion else ""}'
+            f'{" (with modules)" if c["modules"] else ""}</option>'
+            for c in compiled_versions)
+    else:
+        version_options = '<option value="">No compiled versions found</option>'
+        create_btn_disabled = "disabled"
 
     # Generate the HTML content for the maker page
     html_content = f"""
@@ -6282,7 +6275,6 @@ async def maker():
                 <tr><td>Configured Redis Version:</td><td>{redisVersion}</td></tr>
                 <tr><td>Cluster Mode:</td><td>{redisCluster}</td></tr>
                 <tr><td>Authentication:</td><td>{'Enabled' if redisPwdAuthentication == 'on' else 'Disabled'}</td></tr>
-                <tr><td>Auto Compile:</td><td>{'Yes' if doCompile else 'No'}</td></tr>
                 <tr><td>Auto Start Nodes:</td><td>{'Yes' if doStartNodes else 'No'}</td></tr>
                 <tr><td>Active Nodes:</td><td>{total_nodes}</td></tr>
             </table>
@@ -6295,7 +6287,7 @@ async def maker():
                     {version_options}
                 </select>
                 <p style="font-size: 0.9em; color: #6c757d; margin-top: 5px;">
-                    Select the Redis version to use. Use section "0 - Download/Upload Redis Package" to add more versions.
+                    The compiled Redis versions found in the binary directory. Use section "0 - Download/Upload Redis Package" to compile and distribute another version first.
                 </p>
             </div>
             
@@ -6309,15 +6301,6 @@ async def maker():
                 </p>
             </div>
             
-            <div style="margin-bottom: 15px;">
-                <label>
-                    <input type="checkbox" id="skip_compile" name="skip_compile" {'checked' if not doCompile else ''}>
-                    Skip compilation (use existing binaries)
-                </label>
-            </div>
-            
-            {_modules_option_html('mk4_modules', "document.getElementById('redis_version_select').value")}
-
             <div style="margin-bottom: 15px;">
                 <label>
                     <input type="checkbox" id="skip_start" name="skip_start">
@@ -6391,56 +6374,36 @@ async def maker():
 
 {MODULES_UI_JS}
 
-        // Show the modules option only when the selected Redis version has modules (8+)
-        document.addEventListener('DOMContentLoaded', function() {{
-            const sel = document.getElementById('redis_version_select');
-            if (!sel) return;
-            modulesSync('mk4_modules', sel.value);
-            sel.addEventListener('change', function() {{ modulesSync('mk4_modules', sel.value); }});
-        }});
-
         function createCluster(event) {{
             event.preventDefault();
 
-            const form = document.getElementById('create-cluster-form');
             const redisVersion = document.getElementById('redis_version_select').value;
             const replication = document.getElementById('replication_number').value;
-            const skipCompile = document.getElementById('skip_compile').checked;
             const skipStart = document.getElementById('skip_start').checked;
-            // Modules only matter when this run compiles Redis 8+
-            const withModules = !skipCompile && modulesWanted('mk4_modules', redisVersion);
-            const modulesRow = (!skipCompile && modulesApplies(redisVersion))
-                ? `<li><strong>Modules:</strong> ${{withModules ? 'Yes (JSON, Search, Bloom, TimeSeries)' : 'No (Redis core only)'}}</li>` : '';
+            if (!redisVersion) {{
+                alert('No compiled Redis version found. Compile and distribute a package first (section 0).');
+                return;
+            }}
 
-            // Dependencies must be complete BEFORE anything is created. This server compiles; a server with the
-            // same OS and CPU gets a copy, one that differs compiles on its own: each needs what its role needs.
-            (skipCompile ? Promise.resolve(true) : modulesRunCheck('mk4_modules', redisVersion)).then(function(depsOk) {{
-                if (!depsOk) {{
-                    document.getElementById('mk4_modules_result').scrollIntoView({{behavior: 'smooth', block: 'center'}});
-                    return;
-                }}
-
-                // Confirm before creating
-                showConfirmModal(
-                    'Create Redis Cluster?',
-                    '🚀',
-                    `<p>You are about to create a Redis cluster with:</p>
-                    <ul style="margin-top: 10px;">
-                        <li><strong>Redis Version:</strong> ${{redisVersion}}</li>
-                        <li><strong>Replication Factor:</strong> ${{replication}}</li>
-                        ${{modulesRow}}
-                        ${{skipCompile ? '<li><strong>Binaries:</strong> the existing ones are used (no compiling)</li>' : ''}}
-                    </ul>
-                    ${{skipCompile ? '' : modulesPlanHtml('mk4_modules')}}
-                    <p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take several minutes.</p>`,
-                    'Create Cluster',
-                    function() {{ executeCreateCluster(redisVersion, replication, skipCompile, skipStart, withModules); }},
-                    false
-                );
-            }});
+            // Confirm before creating. This is the final step: binaries were compiled and distributed before.
+            showConfirmModal(
+                'Create Redis Cluster?',
+                '🚀',
+                `<p>You are about to create a Redis cluster with:</p>
+                <ul style="margin-top: 10px;">
+                    <li><strong>Redis Version:</strong> ${{redisVersion}}</li>
+                    <li><strong>Replication Factor:</strong> ${{replication}}</li>
+                    <li><strong>Binaries:</strong> the compiled ones are used (nothing is compiled here)</li>
+                    ${{skipStart ? '<li><strong>Nodes:</strong> not started (assumed to be running)</li>' : ''}}
+                </ul>
+                <p style="margin-top: 15px; color: #666; font-size: 0.9em;"><strong>Note:</strong> This process may take several minutes.</p>`,
+                'Create Cluster',
+                function() {{ executeCreateCluster(redisVersion, replication, skipStart); }},
+                false
+            );
         }}
 
-        function executeCreateCluster(redisVersion, replication, skipCompile, skipStart, withModules) {{
+        function executeCreateCluster(redisVersion, replication, skipStart) {{
             document.getElementById('create-cluster-result').innerHTML = `
                 <div class="status-box info">
                     <h4>🔄 Creating Cluster with Redis ${{redisVersion}}...</h4>
@@ -6460,9 +6423,7 @@ async def maker():
             const params = new URLSearchParams({{
                 redis_version: redisVersion,
                 replication_number: replication,
-                skip_compile: skipCompile,
-                skip_start: skipStart,
-                with_modules: !!withModules
+                skip_start: skipStart
             }});
             
             fetch('{APP_PREFIX}/maker/create-cluster/?' + params)
@@ -6631,6 +6592,7 @@ async def maker():
                 }}
                 status.textContent = 'Step 2 of 2: distributing Redis ' + version + ' to the cluster nodes...';
                 loadCompiledVersions('maker_deploy_version', version);   // the new build now shows in "Deploy a compiled version"
+                loadCompiledVersions('redis_version_select', version);   // ... and in the cluster creation step
                 // 'auto': a copy for servers with the same OS and CPU, a compile on the ones that differ
                 return makerDeployRun(version, 'auto', withModules).then(function(distributed) {{
                     status.innerHTML = distributed
@@ -6896,16 +6858,14 @@ async def maker_preview(replication_number: int = 1):
 async def maker_create_cluster(
     redis_version: Optional[str] = None,
     replication_number: int = 1,
-    skip_compile: bool = False,
-    skip_start: bool = False,
-    with_modules: bool = False
+    skip_start: bool = False
 ):
     """
     Create the Redis cluster with specified Redis version.
     """
     try:
         from pareFuncWeb import create_cluster_wv
-        result = create_cluster_wv(replication_number, skip_compile, skip_start, redis_version, with_modules=with_modules)
+        result = create_cluster_wv(replication_number, skip_start, redis_version)
         return HTMLResponse(content=result)
     except Exception as e:
         import traceback

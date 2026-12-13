@@ -42,6 +42,8 @@ webview: ./run.sh
 - **Errors:** an unexpected error shows only a reference ID on the page. The details (message and traceback) are in the server log under that ID.
 - **Local nodes** are started only from a Redis version that is installed on that server.
 - **Fix:** deploying nodes (Maintenance > deploy / Cluster Maker) failed on a fresh install with `No such file or directory: 'temparedicma/redisN<n>_P<port>.conf'`, because the local work directory `temparedicma/` did not exist. It is now created automatically in the work directory, and a failed write stops the step instead of continuing.
+- **Cluster Maker:** *Compile & Distribute* only puts the binaries on the servers now. It no longer creates directories, writes configs or starts nodes. Creating the cluster is the final step (*Create Redis Cluster*): it checks that the selected version runs on every server, prepares and starts the nodes, and forms the cluster. Its version list shows the compiled binaries found in the binary directory (and refreshes after a compile), and the *Skip compilation* and *Build with modules* options are gone from that step, because compiling happens in the step above.
+- **Cluster creation output:** the `redis-cli --cluster create` output (including the `CLUSTER MEET` step) is now written to the log and shown in the Maker result, also when the creation fails.
 - **Passwords** with special characters (`;` `$` `&` `|` ...) now work, and the Redis password is hidden in logged cluster commands.
 
 #### Cleanup (safe to delete)

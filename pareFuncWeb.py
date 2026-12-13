@@ -2633,55 +2633,6 @@ def redis_node_empty_wv(node_ip, port_number, redis_version):
     return True, ''
 
 
-def start_server_nodes_wv(server_ip, redis_version):
-    """
-    Prepares and starts the active Redis nodes that run on one server, the same way cluster creation does.
-    Nodes that already answer are left alone.
-
-    Args:
-        server_ip: IP address of the server
-        redis_version: Redis version whose binary the nodes run
-
-    Returns:
-        dict with success status and HTML lines describing each node
-    """
-    lines = []
-    started = []
-
-    for node_number, pareNode in enumerate(pareNodes, start=1):
-        if not pareNode[4] or pareNode[0][0] != server_ip:
-            continue
-
-        port_number = pareNode[1][0]
-        if redis_node_ping_wv(server_ip, port_number, redis_version):
-            lines.append(f"<p>✓ Node {node_number} ({sec.esc(server_ip)}:{sec.esc(port_number)}) is already running</p>")
-            continue
-
-        redisDirMaker(server_ip, str(node_number))
-        redisConfMaker(server_ip, str(node_number), port_number, pareNode[3][0])
-        startNode(server_ip, str(node_number), port_number, pareNode[2][0], redis_version)
-        started.append((node_number, port_number))
-
-    # Give the nodes a moment, then confirm each one answers
-    not_responding = []
-    for _ in range(5):
-        sleep(2)
-        not_responding = [(n, p) for n, p in started if not redis_node_ping_wv(server_ip, p, redis_version)]
-        if not not_responding:
-            break
-
-    for node_number, port_number in started:
-        if (node_number, port_number) in not_responding:
-            lines.append(f"<p style='color: red;'>❌ Node {node_number} ({sec.esc(server_ip)}:{sec.esc(port_number)}) did not start</p>")
-        else:
-            lines.append(f"<p style='color: green;'>✅ Node {node_number} ({sec.esc(server_ip)}:{sec.esc(port_number)}) started</p>")
-
-    return {
-        'success': not not_responding,
-        'html': ''.join(lines)
-    }
-
-
 #step2 extract & compile
 def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
     """
@@ -2733,7 +2684,6 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
         skipped_servers = 0
         remote_compiled = 0
         remote_copied = 0
-        deployed_servers = []
 
         # Collect unique server IPs to avoid redundant copying
         unique_servers = set()
@@ -2785,7 +2735,6 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
                     results.append(f"<p style='color: green;'>✅ Successfully compiled Redis {sec.esc(redis_version)} on {sec.esc(server_ip)}</p>")
                     successful_copies += 1
                     remote_compiled += 1
-                    deployed_servers.append(server_ip)
                 else:
                     results.append(f"<p style='color: red;'>❌ Failed to compile Redis {sec.esc(redis_version)} on {sec.esc(server_ip)}: {sec.esc(compile_result.get('message', 'Unknown error'))}</p>")
                     failed_copies += 1
@@ -2810,20 +2759,9 @@ def redisNewBinaryCopier_wv(redis_version, mode='copy', with_modules=False):
                     results.append(f"<p style='color: green;'>✅ {sec.esc(copy_result['message'])}</p>")
                     successful_copies += 1
                     remote_copied += 1
-                    deployed_servers.append(server_ip)
                 else:
                     results.append(f"<p style='color: red;'>❌ {sec.esc(copy_result['message'])}</p>")
                     failed_copies += 1
-
-        # Start the nodes on each deployed server, as cluster creation would.
-        # Skipped once the cluster exists, so a running cluster is not touched.
-        if not os.path.isfile('paredicma.done'):
-            for server_ip in deployed_servers:
-                results.append(f"<p>🚀 Starting Redis nodes on {sec.esc(server_ip)}...</p>")
-                start_result = start_server_nodes_wv(server_ip, redis_version)
-                results.append(start_result['html'])
-        else:
-            results.append("<p>ℹ️ Cluster already exists, so nodes were not started by this deploy.</p>")
 
         # Generate the summary report
         summary = f"""
@@ -3757,17 +3695,15 @@ def validate_cluster_nodes_wv():
         }
 
 
-def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, redis_version=None, with_modules=False):
+def create_cluster_wv(replication_number, skip_start=False, redis_version=None):
     """
     Web interface version of pareClusterMaker.
     Creates Redis cluster with step-by-step progress reporting.
 
     Args:
         replication_number: Number of replicas per master (0, 1, 2, etc.)
-        skip_compile: If True, skip Redis compilation (use existing binaries)
         skip_start: If True, skip starting nodes (assume already running)
         redis_version: Redis version to use (if None, uses configured redisVersion)
-        with_modules: Redis 8+ only: build with the bundled modules (default: core only)
 
     Returns:
         HTML formatted result of the cluster creation process
@@ -3776,8 +3712,6 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
 
     # Use specified version or fall back to configured version
     selected_version = redis_version if redis_version else redisVersion
-    selected_tar_file = f"redis-{sec.esc(selected_version)}.tar.gz"
-    with_modules = resolve_with_modules_wv(selected_version, with_modules)
 
     try:
         replication_number = str(replication_number)
@@ -3824,15 +3758,20 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             </div>
             """
 
-        # Compiling: verify the build dependencies (core tools, plus the module toolchain when modules are
-        # wanted) BEFORE changing anything
-        if doCompile and not skip_compile:
-            # This server compiles; a server with the same OS and CPU gets a copy (rsync), a server that
-            # differs compiles on its own: each needs what its role needs
-            modules_check = check_redis_modules_wv(selected_version, with_modules=bool(with_modules))
-            if not modules_check['ok']:
-                return modules_check_error_html_wv(modules_check)
-
+        # Pre-flight: the selected version has to run on every server BEFORE anything is changed.
+        # Compiling and distributing is done before (Compile & Distribute); nothing is compiled here.
+        binary_path = sec.path_inside(redisBinaryBase, f'redis-{selected_version}/src/redis-server')
+        preflight_servers = sorted({node[0][0] for node in active_nodes})
+        missing_servers = [server for server in preflight_servers
+                           if not redis_binary_runs_wv(server, binary_path, selected_version)]
+        if missing_servers:
+            return f"""
+            <div class="error-message">
+                <h4 style="color: red;">❌ Redis {sec.esc(selected_version)} is not on every server</h4>
+                <p>It is missing or does not run on: {sec.esc(', '.join(missing_servers))}.</p>
+                <p>Use <strong>Compile &amp; Distribute</strong> (section 0) to put it on every server, then click Create Cluster again.</p>
+            </div>
+            """
         # Capture log messages
         log_messages = []
         original_logWrite = logWrite
@@ -3844,7 +3783,11 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
         
         logWrite = capture_log
         
-        steps_html = []
+        steps_html = [f"""
+            <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
+                ✓ Redis {sec.esc(selected_version)} runs on all {len(preflight_servers)} server(s)
+            </div>
+            """]
         errors = []
         
         try:
@@ -3879,122 +3822,11 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             </div>
             """)
             
-            # Step 2: Compile Redis (optional)
-            if doCompile and not skip_compile:
-                # Resume: reuse a local build that already runs instead of recompiling
-                # (a build without modules is not reused when modules were asked for)
-                local_build_ready = (
-                    redis_binary_runs_wv(pareServerIp, f"{redisBinaryBase}redis-{sec.esc(selected_version)}/src/redis-server", selected_version)
-                    and (not with_modules or redisBuiltWithModules(selected_version)))
-
-                if local_build_ready:
-                    steps_html.append(f"""
-                    <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                        ✓ Step 2: Redis {sec.esc(selected_version)} is already built locally (skipping compile)
-                    </div>
-                    """)
-                    compile_result = {'success': True, 'message': 'Already built'}
-                else:
-                    steps_html.append(f"""
-                    <div class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #17a2b8;">
-                        <strong>Step 2:</strong> Compiling Redis {sec.esc(selected_version)}...
-                    </div>
-                    """)
-                    compile_result = compile_redis_wv(selected_tar_file, selected_version, with_modules)
-
-                if compile_result['success']:
-                    if not local_build_ready:
-                        steps_html.append(f"""
-                        <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                            ✓ Redis {sec.esc(selected_version)} compiled successfully (local)
-                        </div>
-                        """)
-
-                    # Copy binaries to local servers and distribute to remote servers
-                    local_servers = []
-                    remote_servers = []
-
-                    for server in unique_servers:
-                        if is_local_server(server):
-                            local_servers.append(server)
-                        else:
-                            remote_servers.append(server)
-
-                    local_copy_failed = False
-                    for server in local_servers:
-                        local_copy = copy_redis_binary_local_wv(selected_version, redisBuiltTree(selected_version))
-                        if not local_copy['success']:
-                            local_copy_failed = True
-                            errors.append(f"Local binary copy failed on {sec.esc(server)}: {sec.esc(local_copy['message'])}")
-
-                    if local_servers and not local_copy_failed:
-                        steps_html.append(f"""
-                        <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                            ✓ Binaries copied to {len(local_servers)} local server(s)
-                        </div>
-                        """)
-
-                    # Same OS and CPU as this server: copy the binary built here. A server that differs compiles on its own.
-                    if remote_servers:
-                        steps_html.append(f"""
-                        <div class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #17a2b8;">
-                            ⚙️ Distributing to {len(remote_servers)} remote server(s): a copy where the OS and CPU match this server, a compile where they differ...
-                        </div>
-                        """)
-
-                        local_platform = serverPlatform(None)
-                        for remote_server in remote_servers:
-                            remote_binary = f"{redisBinaryBase}redis-{sec.esc(selected_version)}/src/redis-server"
-
-                            # Resume: skip servers that already run this version
-                            if redis_binary_runs_wv(remote_server, remote_binary, selected_version):
-                                steps_html.append(f"""
-                                <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                                    ✓ Redis {sec.esc(selected_version)} already runs on {sec.esc(remote_server)} (skipped)
-                                </div>
-                                """)
-                                continue
-
-                            remote_platform = serverPlatform(remote_server)
-                            if remote_platform is None:
-                                remote_result = {'success': False, 'message': 'could not read its OS and CPU over SSH'}
-                            elif remote_platform != local_platform:
-                                remote_result = compile_redis_remote_wv(remote_server, selected_tar_file, selected_version, with_modules)
-                            else:
-                                remote_result = copy_redis_binary_remote_wv(remote_server, selected_version, redisBuiltTree(selected_version))
-                                if remote_result['success'] and not redis_binary_runs_wv(remote_server, remote_binary, selected_version):
-                                    remote_result = {
-                                        'success': False,
-                                        'message': 'the copied binary does not run on this server'
-                                    }
-
-                            if remote_result['success']:
-                                steps_html.append(f"""
-                                <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                                    ✓ {sec.esc(remote_result['message'])}
-                                </div>
-                                """)
-                            else:
-                                errors.append(f"Remote setup failed on {sec.esc(remote_server)}: {sec.esc(remote_result.get('message', 'Unknown error'))}")
-                                steps_html.append(f"""
-                                <div class="step error" style="padding: 10px; margin: 5px 0; border-left: 4px solid #dc3545;">
-                                    ❌ Failed on {sec.esc(remote_server)}: {sec.esc(remote_result.get('message', 'Unknown error'))}
-                                </div>
-                                """)
-                else:
-                    errors.append(f"Compilation failed: {sec.esc(compile_result.get('message', 'Unknown error'))}")
-            else:
-                steps_html.append("""
-                <div class="step skipped" style="padding: 10px; margin: 5px 0; border-left: 4px solid #6c757d;">
-                    ⏭ Step 2: Compilation skipped (using existing binaries)
-                </div>
-                """)
-            
-            # Step 3: Start nodes (optional)
+            # Step 2: Start nodes (optional)
             if doStartNodes and not skip_start:
                 steps_html.append("""
                 <div class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #17a2b8;">
-                    <strong>Step 3:</strong> Starting Redis nodes...
+                    <strong>Step 2:</strong> Starting Redis nodes...
                 </div>
                 """)
                 
@@ -4043,15 +3875,15 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
             else:
                 steps_html.append("""
                 <div class="step skipped" style="padding: 10px; margin: 5px 0; border-left: 4px solid #6c757d;">
-                    ⏭ Step 3: Starting nodes skipped (assuming already running)
+                    ⏭ Step 2: Starting nodes skipped (assuming already running)
                 </div>
                 """)
             
-            # Step 4: Create cluster
+            # Step 3: Create cluster
             if redisCluster == 'on' and errors:
                 steps_html.append("""
                 <div class="step skipped" style="padding: 10px; margin: 5px 0; border-left: 4px solid #6c757d;">
-                    ⏭ Step 4: Cluster creation skipped because of the errors above. Fix them and click Create Cluster again; completed steps are skipped on retry.
+                    ⏭ Step 3: Cluster creation skipped because of the errors above. Fix them and click Create Cluster again; completed steps are skipped on retry.
                 </div>
                 """)
             elif redisCluster == 'on':
@@ -4063,7 +3895,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                     os.system('touch paredicma.done')
                     steps_html.append("""
                     <div class="step success" style="padding: 10px; margin: 5px 0; border-left: 4px solid #28a745;">
-                        ✓ Step 4: Redis cluster is already formed (cluster_state:ok), skipping creation
+                        ✓ Step 3: Redis cluster is already formed (cluster_state:ok), skipping creation
                     </div>
                     """)
                 else:
@@ -4078,13 +3910,13 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                         errors.append("Nodes not empty, cluster cannot be created: " + '; '.join(not_empty) + '. Clear those data directories, then click Create Cluster again.')
                         steps_html.append(f"""
                         <div class="step error" style="padding: 10px; margin: 5px 0; border-left: 4px solid #dc3545;">
-                            ❌ Step 4: {len(not_empty)} node(s) not empty: {'; '.join(not_empty)}
+                            ❌ Step 3: {len(not_empty)} node(s) not empty: {'; '.join(not_empty)}
                         </div>
                         """)
                     else:
                         steps_html.append("""
                         <div class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #17a2b8;">
-                            <strong>Step 4:</strong> Creating Redis Cluster...
+                            <strong>Step 3:</strong> Creating Redis Cluster...
                         </div>
                         """)
                     
@@ -4094,6 +3926,7 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                     
                         # Execute cluster creation
                         cluster_result = make_redis_cluster_wv(nodes_string, replication_number, selected_version)
+                        cluster_output_html = redis_cli_output_html_wv(cluster_result.get('output'))
                     
                         if cluster_result['success']:
                             # Create marker file
@@ -4104,8 +3937,10 @@ def create_cluster_wv(replication_number, skip_compile=False, skip_start=False, 
                                 ✓ Redis Cluster created successfully with {sec.esc(replication_number)} replica(s) per master
                             </div>
                             """)
+                            steps_html.append(cluster_output_html)
                         else:
                             errors.append(f"Cluster creation failed: {sec.esc(cluster_result.get('message', 'Unknown error'))}")
+                            steps_html.append(cluster_output_html)
             
             # Restore original logWrite
             logWrite = original_logWrite
@@ -4467,6 +4302,19 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
         }
 
 
+def redis_cli_output_html_wv(output):
+    """The redis-cli transcript (colour codes removed, password hidden, escaped) in a collapsible block."""
+    text = re.sub(r'\x1b\[[0-9;]*m', '', str(output or '')).strip()
+    if not text:
+        return ''
+    return f"""
+    <details class="step" style="padding: 10px; margin: 5px 0; border-left: 4px solid #6c757d;" open>
+        <summary><strong>redis-cli output</strong> (the CLUSTER MEET step is in here)</summary>
+        <pre style="font-size: 12px; max-height: 360px; overflow: auto;">{sec.esc(sec.redact(text))}</pre>
+    </details>
+    """
+
+
 def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
     """
     Create Redis cluster for web interface.
@@ -4499,7 +4347,9 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
 
         # Execute cluster creation
         status, output = runArgs(cluster_args)
-        
+        # The transcript (CLUSTER MEET, slot allocation, replicas) belongs in the log as well
+        logWrite(pareLogFile, ':: redis-cli --cluster create output:\n' + sec.redact(re.sub(r'\x1b\[[0-9;]*m', '', output)))
+
         # Check for success indicators
         if status == 0 and ('[OK]' in output or 'All 16384 slots covered' in output):
             return {
@@ -4520,101 +4370,6 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
             'message': sec.safe_error(e)
         }
 
-
-def get_cluster_creation_form_wv():
-    """
-    Returns HTML form for cluster creation with all options.
-    """
-    # Check if cluster exists
-    cluster_check = check_cluster_exists_wv()
-    
-    # Get node count for replication options
-    active_nodes = len([node for node in pareNodes if node[4]])
-    max_replicas = (active_nodes // 3) - 1 if active_nodes >= 3 else 0
-    
-    # Build replication options
-    replication_options = ""
-    for i in range(max_replicas + 1):
-        required = 3 * (1 + i)
-        disabled = "disabled" if active_nodes < required else ""
-        label = f"{i} replica(s) - requires {required} nodes"
-        if i == 0:
-            label = f"0 replicas (no redundancy) - requires 3 nodes"
-        elif i == 1:
-            label = f"1 replica (recommended) - requires 6 nodes"
-        replication_options += f'<option value="{i}" {disabled}>{label}</option>'
-    
-    html = f"""
-    <div class="cluster-creation-form">
-        <h3>🔧 Create Redis Cluster</h3>
-        
-        {cluster_check['html']}
-        
-        <div class="form-section" style="margin-top: 20px;">
-            <h4>Configuration</h4>
-            
-            <div class="form-group" style="margin: 15px 0;">
-                <label for="replication_number"><strong>Replication Factor:</strong></label>
-                <select id="replication_number" name="replication_number" style="padding: 8px; margin-left: 10px;">
-                    {replication_options}
-                </select>
-                <p style="font-size: 0.9em; color: #6c757d; margin-top: 5px;">
-                    Active nodes available: {active_nodes}
-                </p>
-            </div>
-            
-            <div class="form-group" style="margin: 15px 0;">
-                <label>
-                    <input type="checkbox" id="skip_compile" name="skip_compile" {'checked' if not doCompile else ''}>
-                    Skip compilation (use existing binaries)
-                </label>
-            </div>
-            
-            <div class="form-group" style="margin: 15px 0;">
-                <label>
-                    <input type="checkbox" id="skip_start" name="skip_start">
-                    Skip starting nodes (assume already running)
-                </label>
-            </div>
-        </div>
-        
-        <div class="form-section" style="margin-top: 20px;">
-            <h4>Current Configuration</h4>
-            <table style="width: 100%;">
-                <tr><td><strong>Redis Version:</strong></td><td>{redisVersion}</td></tr>
-                <tr><td><strong>Cluster Mode:</strong></td><td>{redisCluster}</td></tr>
-                <tr><td><strong>Authentication:</strong></td><td>{'Enabled' if redisPwdAuthentication == 'on' else 'Disabled'}</td></tr>
-                <tr><td><strong>Auto Compile:</strong></td><td>{'Yes' if doCompile else 'No'}</td></tr>
-                <tr><td><strong>Auto Start Nodes:</strong></td><td>{'Yes' if doStartNodes else 'No'}</td></tr>
-            </table>
-        </div>
-        
-        <div class="preview-section" id="cluster_preview" style="margin-top: 20px;">
-            <!-- Preview will be loaded here -->
-        </div>
-        
-        <div class="action-buttons" style="margin-top: 20px;">
-            <button type="button" id="btn_preview" class="btn btn-secondary" 
-                    onclick="previewCluster()" style="padding: 10px 20px; margin-right: 10px;">
-                👁 Preview Configuration
-            </button>
-            <button type="button" id="btn_validate" class="btn btn-info" 
-                    onclick="validateNodes()" style="padding: 10px 20px; margin-right: 10px;">
-                ✓ Validate Nodes
-            </button>
-            <button type="button" id="btn_create" class="btn btn-success" 
-                    onclick="createCluster()" style="padding: 10px 20px;" 
-                    {'disabled' if cluster_check['exists'] else ''}>
-                🚀 Create Cluster
-            </button>
-        </div>
-    </div>
-    """
-    
-    return html
-
-
-# ─── AI Analysis Web Functions ─────────────────────────────────────────────────
 
 def ai_cluster_health_wv(thinking: bool = False) -> str:
     """
