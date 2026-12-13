@@ -110,6 +110,9 @@ def print_plan(items):
             print('DIFFERS from the running node:')
             for key, regenerated, live in item['diffs']:
                 print(f'    {key:<32} regenerated: {regenerated!r:<34} live: {live!r}')
+                if str(regenerated).startswith('(not set'):
+                    print(f'      -> the template does not write {key}; add the line "{key} {live}" to redisParameters '
+                          'in pareConfig.py, otherwise a restart would load the wrong data files')
         for line in item['renames']:
             print('    NOTE: cannot verify against Redis:', line.split(' ')[0], line.split(' ')[1])
     return clean

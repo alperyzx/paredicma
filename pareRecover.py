@@ -223,6 +223,11 @@ def analyse(discovery):
     elif numbers and numbers != list(range(1, len(numbers) + 1)) and len(numbers) == len(readable):
         warnings.append('Node numbers are not 1..N without gaps (' + ', '.join(map(str, numbers)) +
                         '); the missing positions are written as inactive nodes in pareNodeList.py.')
+    for node in readable:
+        name = node['config'].get('appenddirname', DATA_DEFAULTS['appenddirname'])
+        if name != DATA_DEFAULTS['appenddirname']:
+            warnings.append(f'{node["host"]}:{node["port"]} keeps its AOF in "{name}", not "appendonlydir". The template does '
+                            f'not write that: add the line  appenddirname {name}  to redisParameters in pareConfig.py.')
     for key, label in (('redis_version', 'Redis version'), ('executable', 'binary')):
         if len({n['info'].get(key) for n in readable}) > 1:
             warnings.append(f'The nodes run different {label}s (a rolling upgrade in progress?); the first node is used.')
@@ -523,8 +528,15 @@ def check_script(paths, pid):
             s += (f'm={q(paths["manifest"])}\nif [ -r "$m" ]; then chk data.manifest ok "$m"; '
                   f'else chk data.manifest fail "not found: $m"; fi\n')
     used = ' '.join(q(p) for p in (paths['rdb'], paths['aofdir']) if p)
-    s += (f'avail=$(df -Pk {q(paths["data"])} 2>/dev/null | tail -1 | awk \'{{print $4}}\')\n'
-          f'used=$(du -sk {used or "/dev/null"} 2>/dev/null | awk \'{{s+=$1}} END {{print s+0}}\')\n'
+    # free space where the data really is: rdb/aof may be symlinks to another disk (the only way to move them,
+    # Redis takes one dir); the smallest free space of all the places counts
+    where = ' '.join(q(p) for p in (paths['data'], paths['rdb'], paths['aofdir']) if p)
+    s += ('avail=""\nfor w in ' + where + '; do\n'
+          '  real=$(readlink -f "$w" 2>/dev/null || echo "$w"); [ -d "$real" ] || real=$(dirname "$real")\n'
+          '  a=$(df -Pk "$real" 2>/dev/null | tail -1 | awk \'{print $4}\')\n'
+          '  if [ -n "$a" ] && { [ -z "$avail" ] || [ "$a" -lt "$avail" ]; }; then avail=$a; fi\n'
+          'done\n'
+          f'used=$(du -skL {used or "/dev/null"} 2>/dev/null | awk \'{{s+=$1}} END {{print s+0}}\')\n'
           'if [ -z "$avail" ]; then chk disk warn "cannot read free space"\n'
           'elif [ "$avail" -lt "$used" ]; then chk disk fail "free ${avail}KB < data ${used}KB"\n'
           'elif [ "$avail" -lt $((used * 2 + 102400)) ]; then chk disk warn "free ${avail}KB, data ${used}KB"\n'
@@ -653,10 +665,18 @@ def _same(key, rendered, live):
     return rendered == live
 
 
+# Settings that decide WHICH data files a node loads. When the regenerated config does not write one, Redis uses its
+# default, so the live value must be that default (a node with appenddirname "aofdata" and a config that does not
+# say so starts with an empty AOF). A setting a live node does not have at all (an older Redis) is skipped.
+DATA_DEFAULTS = {'dbfilename': 'dump.rdb', 'appendfilename': 'appendonly.aof', 'appenddirname': 'appendonlydir',
+                 'appendonly': 'no'}
+
+
 def compare_with_live(text, live):
     """
     The settings in a regenerated config that differ from what the node runs now:
-    [(directive, regenerated, live)]. Passwords are compared but never shown.
+    [(directive, regenerated, live)]. Passwords are compared but never shown. A data-file setting the config does
+    not write counts as Redis' default and is shown as "(not set: default X)".
     """
     wanted, _ = parse_conf(text)
     diffs = []
@@ -667,6 +687,9 @@ def compare_with_live(text, live):
         if not _same(key, wanted[key], have):
             hide = key in SECRETS
             diffs.append((key, '(hidden)' if hide else wanted[key], '(hidden)' if hide else have))
+    for key, default in DATA_DEFAULTS.items():
+        if key not in wanted and key in live and live[key] != default:
+            diffs.append((key, f'(not set: default {default})', live[key]))
     return diffs
 
 

@@ -157,6 +157,23 @@ class PreFlight(unittest.TestCase):
         self.assertEqual(got['dir.log'][0], 'fail')
         self.assertEqual(got['dir.pid'][0], 'warn')                    # a failed pidfile is not fatal for Redis
 
+    def test_data_on_another_disk_through_symlinks(self):
+        # the only way to keep rdb and aof elsewhere: symlinks inside dir (Redis takes one dir, no paths in the names)
+        import shutil
+        other = f'{self.root}/disk2'
+        os.makedirs(other)
+        shutil.move(f'{self.root}/data/appendonlydir', f'{other}/appendonlydir')
+        os.symlink(f'{other}/appendonlydir', f'{self.root}/data/appendonlydir')
+        shutil.move(f'{self.root}/data/dumpN1_P7001.rdb', f'{other}/dump.rdb')
+        os.symlink(f'{other}/dump.rdb', f'{self.root}/data/dumpN1_P7001.rdb')
+        self.write(f'{other}/appendonlydir/big.aof', 'x' * 300000)
+        got = self.states()
+        self.assertEqual([k for k, (s, _) in got.items() if s == 'fail'], [], got)
+        self.assertEqual(got['data.aof'][0], 'ok')
+        self.assertEqual(got['data.manifest'][0], 'ok')
+        used = int(got['disk'][1].split('data ')[1].rstrip('KB'))
+        self.assertGreaterEqual(used, 300)                          # du followed the links: 300 KB of data counted
+
     def test_binary_and_existing_config(self):
         os.chmod(f'{self.root}/redis-server', 0o644)
         os.makedirs(f'{self.root}/conf/node1')
@@ -277,6 +294,19 @@ daemonize yes
         self.assertNotIn('secret', repr(diffs))
         self.assertNotIn('other', repr(diffs))
 
+    def test_a_custom_data_setting_the_template_does_not_write_is_caught(self):
+        # Redis 8.4.8: a node with appenddirname "aofdata" restarted with a config that says nothing loads 0 keys
+        live = dict(self.LIVE, appenddirname='aofdata')
+        self.assertEqual(rec.compare_with_live(self.TEXT, live), [('appenddirname', '(not set: default appendonlydir)', 'aofdata')])
+        self.assertEqual(rec.compare_with_live(self.TEXT, dict(self.LIVE, appenddirname='appendonlydir')), [])
+        self.assertEqual(rec.compare_with_live(self.TEXT, self.LIVE), [])          # an older Redis has no such setting
+        fixed = self.TEXT + 'appenddirname "aofdata"\n'                          # the user adds it to redisParameters
+        self.assertEqual(rec.compare_with_live(fixed, live), [])
+
+    def test_aof_switched_on_in_redis_but_not_in_the_config(self):
+        text = self.TEXT.replace('appendonly yes\n', '')
+        self.assertEqual([k for k, _, _ in rec.compare_with_live(text, self.LIVE)], ['appendonly'])
+
     def test_node_list_must_match_the_cluster(self):
         d = discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001))
         matched, problems = rec.expected_nodes([('10.0.0.1', '7001', '50mb', True), ('10.0.0.2', '7001', '50mb', True)], d)
@@ -327,6 +357,12 @@ class Analysis(unittest.TestCase):
     def test_standard_layout_ok(self):
         problems, warnings = rec.analyse(discovery(node(1, '10.0.0.1', 7001), node(2, '10.0.0.2', 7001)))
         self.assertEqual((problems, warnings), ([], []))
+
+    def test_a_custom_aof_directory_is_warned_about_early(self):
+        problems, warnings = rec.analyse(discovery(node(1, '10.0.0.1', 7001, appenddirname='aofdata')))
+        self.assertEqual(problems, [])
+        self.assertIn('appenddirname aofdata', warnings[0])
+        self.assertEqual(rec.analyse(discovery(node(1, '10.0.0.1', 7001, appenddirname='appendonlydir')))[1], [])
 
     def test_other_layout_is_a_problem(self):
         n = node(1, '10.0.0.1', 7001)
