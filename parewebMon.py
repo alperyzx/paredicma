@@ -841,7 +841,7 @@ def get_node_info(redisNode, command):
         if redisNode not in nodeList:
             return Response(
                 content=f"{css_style}<html><body><h2>Node Not Found</h2>" +
-                f"<p style='color: red;'>The node {redisNode} was not found in the current node list.</p>" +
+                f"<p style='color: red;'>The node {sec.esc(redisNode)} was not found in the current node list.</p>" +
                 f"<p>This could happen if you're trying to access a newly added node. Please try refreshing the page or use the Refresh Configuration button.</p>" +
                 "</body></html>",
                 media_type="text/html"
@@ -853,7 +853,7 @@ def get_node_info(redisNode, command):
     node_info_val = nodeInfo_wv(redisNode, command)
 
     # Construct the response message in HTML format
-    response_message = f"{css_style}<html><body><h2>Node Info</h2><p>RedisNode: {redisNode}<br>Command: {command}<br>{node_info_val}</p></body></html>"
+    response_message = f"{css_style}<html><body><h2>Node Info</h2><p>RedisNode: {sec.esc(redisNode)}<br>Command: {sec.esc(command)}<br>{node_info_val}</p></body></html>"
 
     return Response(content=response_message, media_type="text/html")
 
@@ -3694,8 +3694,8 @@ async def manager_show_log(redisNode: str, line_count: int = 50):
         result_html = f"""
         <div class="response-container">
             <h3>Redis Log File</h3>
-            <p>Node: {redisNode}</p>
-            <p>Lines: {line_count}</p>
+            <p>Node: {sec.esc(redisNode)}</p>
+            <p>Lines: {sec.esc(line_count)}</p>
             <pre style="background: #222; color: #e0e0e0; font-family: 'Fira Mono', 'Consolas', 'Menlo', monospace; font-size: 11px; line-height: 1.5; padding: 16px; border-radius: 6px; overflow-x: auto; max-height: 500px; box-shadow: 0 2px 8px rgba(0,0,0,0.08);">{log_content}</pre>
         </div>
         """
@@ -3717,7 +3717,7 @@ async def manager_execute_command(command: str, only_masters: bool = False, wait
         result_html = f"""
         <div class="response-container">
             <h3>Command Execution Results</h3>
-            <p>Command: <code>{command}</code></p>
+            <p>Command: <code>{sec.esc(command)}</code></p>
             <p>Only Masters: {"Yes" if only_masters else "No"}</p>
             <p>Cluster Mode: {"Yes" if cluster_mode else "No"}</p>
             <p>Wait Seconds: {wait_seconds}</p>
@@ -5291,7 +5291,7 @@ async def add_node(
         <html><head><title>Error</title></head>
         <body>
             <h2>Invalid IP Address</h2>
-            <p style='color: red;'>The IP address {serverIP} is not valid.</p>
+            <p style='color: red;'>The IP address {sec.esc(serverIP)} is not valid.</p>
         </body></html>
         """)
 
@@ -5388,14 +5388,14 @@ async def delete_node(nodeId: str, confirmed: bool = False):
                 if node_id_int < 1 or node_id_int > len(pareNodes):
                     return HTMLResponse(content=f"""
                     <div class="error-message">
-                        <p style='color: red;'>Node ID {nodeId} doesn't exist. Valid range is 1-{len(pareNodes)}</p>
+                        <p style='color: red;'>Node ID {sec.esc(nodeId)} doesn't exist. Valid range is 1-{len(pareNodes)}</p>
                     </div>
                     """)
 
                 if not pareNodes[node_id_int - 1][4]:
                     return HTMLResponse(content=f"""
                     <div class="error-message">
-                        <p style='color: red;'>Node {nodeId} is already marked as inactive</p>
+                        <p style='color: red;'>Node {sec.esc(nodeId)} is already marked as inactive</p>
                     </div>
                     """)
 
@@ -5407,10 +5407,10 @@ async def delete_node(nodeId: str, confirmed: bool = False):
                 return HTMLResponse(content=f"""
                 <div class="confirmation-needed">
                     <p>Are you sure you want to delete this node from the cluster?</p>
-                    <p><strong>Node:</strong> {nodeId} - {serverIP}:{serverPORT}</p>
+                    <p><strong>Node:</strong> {sec.esc(nodeId)} - {serverIP}:{serverPORT}</p>
                     <p style='color: red;'>This operation cannot be undone!</p>
                     <div class="confirmation-buttons">
-                        <button onclick="confirmDeleteNode('{nodeId}')" class="confirm-btn">Yes, Delete Node</button>
+                        <button onclick="confirmDeleteNode('{sec.esc(nodeId)}')" class="confirm-btn">Yes, Delete Node</button>
                         <button onclick="cancelDeleteNode()" class="cancel-btn">Cancel</button>
                     </div>
                 </div>
@@ -5418,7 +5418,7 @@ async def delete_node(nodeId: str, confirmed: bool = False):
             except Exception as e:
                 return HTMLResponse(content=f"""
                 <div class="error-message">
-                    <p style='color: red;'>An error occurred while processing node {nodeId}: {sec.safe_error(e)}</p>
+                    <p style='color: red;'>An error occurred while processing node {sec.esc(nodeId)}: {sec.safe_error(e)}</p>
                 </div>
                 """)
 
@@ -5673,7 +5673,7 @@ async def reassign_slave(slaveNodeId: str, newMasterId: str):
             """)
         
         # Execute CLUSTER REPLICATE command on the slave node
-        replicate_cmd = f"{redisConnectCmd(slave_ip, slave_port, f'CLUSTER REPLICATE {newMasterId}')}"
+        replicate_cmd = f"{redisConnectCmd(slave_ip, slave_port, 'CLUSTER REPLICATE ' + shq(newMasterId))}"
         status, output = subprocess.getstatusoutput(replicate_cmd)
         
         if status != 0 or "OK" not in output.upper():
@@ -5884,11 +5884,11 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
             <div class="confirmation-needed">
                 <h4>Confirm Restart of All Slave Nodes</h4>
                 <p>You are about to restart <strong>all slave nodes</strong> in your Redis cluster.</p>
-                <p>Wait time between restarts: <strong>{wait_seconds} seconds</strong></p>
-                {f"<p>Update to Redis version: <strong>{redis_version}</strong></p>" if redis_version else ""}
+                <p>Wait time between restarts: <strong>{sec.esc(wait_seconds)} seconds</strong></p>
+                {f"<p>Update to Redis version: <strong>{sec.esc(redis_version)}</strong></p>" if redis_version else ""}
                 <p>This operation may cause temporary unavailability for replicated data.</p>
                 <div class="button-container">
-                    <button class="confirm-btn" onclick="confirmRestartSlaves({wait_seconds}, '{redis_version or ''}')">Confirm Restart</button>
+                    <button class="confirm-btn" onclick="confirmRestartSlaves({sec.esc(wait_seconds)}, '{sec.esc(redis_version or '')}')">Confirm Restart</button>
                     <button class="cancel-btn" onclick="cancelRestartSlaves()">Cancel</button>
                 </div>
             </div>
@@ -5938,7 +5938,7 @@ async def maintain_restart_slaves(wait_seconds: int = 30, redis_version: Optiona
 @validated(kind="json", redis_version=sec.valid_version)
 async def verify_redis_binary(redis_version: str):
     """Check if the Redis binary exists for the specified version."""
-    binary_path = f"{redisBinaryBase}redis-{redis_version}/src/redis-server"
+    binary_path = f"{redisBinaryBase}redis-{sec.esc(redis_version)}/src/redis-server"
     exists = os.path.isfile(binary_path)
     return {"exists": exists, "path": binary_path}
 

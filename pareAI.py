@@ -2,6 +2,7 @@
 # pareAI.py - AI assistance module for Paredicma (Ollama / OpenAI / Azure)
 
 import re
+import shlex
 import subprocess
 from datetime import datetime
 
@@ -317,9 +318,12 @@ def get_raw_log_content(redisNode: str, line_count: int = 200) -> str:
                 stderr=subprocess.STDOUT, timeout=10
             ).decode()
         else:
-            cmd = f"ssh -q -o StrictHostKeyChecking=no {pareOSUser}@{node_ip} tail -n {line_count} {log_path}"
+            if not re.fullmatch(r'[A-Za-z0-9:][A-Za-z0-9._:-]{0,252}', str(node_ip)):
+                return f"ERROR: Invalid node address."
+            remote_cmd = f"tail -n {int(line_count)} {shlex.quote(log_path)}"
             result = subprocess.check_output(
-                cmd, shell=True, stderr=subprocess.STDOUT, timeout=15
+                ["ssh", "-q", "-o", "StrictHostKeyChecking=no", f"{pareOSUser}@{node_ip}", remote_cmd],
+                stderr=subprocess.STDOUT, timeout=15
             ).decode()
         return result
     except subprocess.CalledProcessError as e:

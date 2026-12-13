@@ -257,7 +257,7 @@ def getcmdOutput_wv(serverIP, command):
     if is_local_server(serverIP):
         status, output = subprocess.getstatusoutput(command)
     else:
-        ssh_command = f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{serverIP} -C "{command}"'
+        ssh_command = sshCommand(serverIP, command)
         status, output = subprocess.getstatusoutput(ssh_command)
     return output if status == 0 else f"Error executing command: {command}"
 
@@ -297,7 +297,7 @@ def slotInfo_wv(nodeIP, portNumber):
                 shell=True).decode()
 
             # Get cluster check information for slots, keys and replicas
-            clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
+            clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {shq(f'{nodeIP}:{portNumber}')}"
             if redisPwdAuthentication == 'on':
                 clusterString += f" -a {shlex.quote(str(redisPwd))}"
 
@@ -2045,7 +2045,7 @@ def move_slots_wv(nodeNumber, fromNodeID, toNodeID, numberOfSlots):
             log_messages.append(f"Getting slot information from node {nodeIP}:{portNumber}")
 
             # Verify node IDs exist in the cluster
-            node_check_cmd = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
+            node_check_cmd = f"{redisBinaryDir}src/redis-cli --cluster check {shq(f'{nodeIP}:{portNumber}')}"
             if redisPwdAuthentication == 'on':
                 node_check_cmd += f" -a {shlex.quote(str(redisPwd))}"
 
@@ -2145,7 +2145,7 @@ def slotInfoSimplified_wv(nodeIP, portNumber):
                 shell=True).decode()
 
             # Get cluster check information for slots, keys and replicas
-            clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {nodeIP}:{portNumber}"
+            clusterString = f"{redisBinaryDir}src/redis-cli --cluster check {shq(f'{nodeIP}:{portNumber}')}"
             if redisPwdAuthentication == 'on':
                 clusterString += f" -a {shlex.quote(str(redisPwd))}"
 
@@ -2523,7 +2523,7 @@ def copy_redis_binary_remote_wv(server_ip, redis_version, source_dir):
     """
     dest_dir = f"{redisBinaryBase}redis-{redis_version}"
 
-    mkdir_status, mkdir_output = subprocess.getstatusoutput(f"ssh {pareOSUser}@{server_ip} 'mkdir -p {dest_dir}'")
+    mkdir_status, mkdir_output = subprocess.getstatusoutput(sshCommand(server_ip, 'mkdir -p ' + shq(dest_dir), options='', compress=False))
     if mkdir_status != 0:
         return {
             'success': False,
@@ -2531,7 +2531,7 @@ def copy_redis_binary_remote_wv(server_ip, redis_version, source_dir):
         }
 
     copy_status, copy_output = subprocess.getstatusoutput(
-        f"rsync -a --delete {source_dir} {pareOSUser}@{server_ip}:{dest_dir}/"
+        'rsync -a --delete ' + shq(source_dir) + ' ' + shq(f'{pareOSUser}@{server_ip}:{dest_dir}/')
     )
     if copy_status != 0:
         return {
@@ -2562,7 +2562,7 @@ def copy_redis_binary_local_wv(redis_version, source_dir):
         return {'success': True, 'message': f'Redis {redis_version} is already in {dest_dir}'}
 
     os.makedirs(dest_dir, exist_ok=True)
-    copy_status, copy_output = subprocess.getstatusoutput(f"rsync -a {source_dir} {dest_dir}/")
+    copy_status, copy_output = subprocess.getstatusoutput('rsync -a ' + shq(source_dir) + ' ' + shq(dest_dir + '/'))
     if copy_status != 0:
         return {
             'success': False,
@@ -2589,12 +2589,10 @@ def redis_binary_runs_wv(server_ip, binary_path, redis_version):
         True if the binary runs and reports the expected version
     """
     if is_local_server(server_ip):
-        version_cmd = f'{binary_path} --version'
+        version_cmd = shq(binary_path) + ' --version'
     else:
-        version_cmd = (
-            f'ssh -q -o BatchMode=yes -o ConnectTimeout=5 -o "StrictHostKeyChecking no" '
-            f'{pareOSUser}@{server_ip} "{binary_path} --version"'
-        )
+        version_cmd = sshCommand(server_ip, shq(binary_path) + ' --version',
+                                 '-q -o BatchMode=yes -o ConnectTimeout=5 -o "StrictHostKeyChecking no"', compress=False)
 
     version_status, version_output = subprocess.getstatusoutput(version_cmd)
     return version_status == 0 and f'v={redis_version}' in version_output
@@ -2607,6 +2605,8 @@ def redis_cli_wv(node_ip, port_number, redis_version, *command):
     Returns:
         stdout of the command, or None if the node could not be reached
     """
+    if not isSafeHost(node_ip):
+        return None
     cli_args = [f"{redisBinaryBase}redis-{redis_version}/src/redis-cli", '-h', node_ip, '-p', str(port_number), '--no-auth-warning']
     if redisPwdAuthentication == 'on':
         cli_args += ['-a', redisPwd]
@@ -2988,19 +2988,18 @@ def restartAllSlaves_wv(wait_seconds=60, redis_version=None, progress_callback=N
                     # Update the configuration file path
                     conf_file = f"{redisConfigDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}.conf"
                     
+                    sed_dir = f"s|^dir .*|dir {redisDataDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}/|"
+                    sed_bin = f"s|^server-binary .*|server-binary {new_redis_path}/redis-server|"
+                    update_script = (f"sed -i {shq(sed_dir)} {shq(conf_file)} && "
+                                     f"grep -q '^server-binary' {shq(conf_file)} && "
+                                     f"sed -i {shq(sed_bin)} {shq(conf_file)} || "
+                                     f"echo {shq(f'server-binary {new_redis_path}/redis-server')} >> {shq(conf_file)}")
                     if is_local_server(node['ip']):
                         # Local server
-                        cmd = f"sed -i 's|^dir .*|dir {redisDataDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}/|' {conf_file} && " + \
-                              f"grep -q '^server-binary' {conf_file} && " + \
-                              f"sed -i 's|^server-binary .*|server-binary {new_redis_path}/redis-server|' {conf_file} || " + \
-                              f"echo 'server-binary {new_redis_path}/redis-server' >> {conf_file}"
+                        cmd = update_script
                     else:
                         # Remote server
-                        cmd = f"ssh -q -o \"StrictHostKeyChecking no\" {pareOSUser}@{node['ip']} -C \"" + \
-                              f"sed -i 's|^dir .*|dir {redisDataDir}{pareOSUser}_redisN{node['node_index']}_P{node['port']}/|' {conf_file} && " + \
-                              f"grep -q '^server-binary' {conf_file} && " + \
-                              f"sed -i 's|^server-binary .*|server-binary {new_redis_path}/redis-server|' {conf_file} || " + \
-                              f"echo 'server-binary {new_redis_path}/redis-server' >> {conf_file}\""
+                        cmd = sshCommand(node['ip'], update_script)
                     
                     update_status, update_output = subprocess.getstatusoutput(cmd)
                     if update_status == 0:
@@ -4508,7 +4507,7 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
         logWrite(pareLogFile, f':: {server_ip} :: Copying Redis tar file...')
         
         scp_status, scp_output = subprocess.getstatusoutput(
-            f'scp {shlex.quote(tar_path)} {pareOSUser}@{server_ip}:{redisBinaryBase}')
+            'scp ' + shq(tar_path) + ' ' + shq(f'{pareOSUser}@{server_ip}:{redisBinaryBase}'))
         
         if scp_status != 0:
             return {
@@ -4519,24 +4518,22 @@ def compile_redis_remote_wv(server_ip, tar_file, version, with_modules=None):
         # Extract and compile on remote server
         logWrite(pareLogFile, f':: {server_ip} :: Extracting and compiling Redis...')
         
-        remote_compile_cmd = (
-            f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{server_ip} -C "'
-            f'cd {redisBinaryBase} && '
-            f'rm -rf redis-{version} && '
-            f'tar -xvf {os.path.basename(tar_path)} && '
-            f'cd redis-{version} && '
-            + redisMakeCommand(with_modules, remote=True) + '"'
-        )
+        remote_compile_cmd = sshCommand(
+            server_ip,
+            'cd ' + shq(redisBinaryBase) + ' && '
+            + 'rm -rf ' + shq('redis-' + version) + ' && '
+            + 'tar -xvf ' + shq(os.path.basename(tar_path)) + ' && '
+            + 'cd ' + shq('redis-' + version) + ' && '
+            + redisMakeCommand(with_modules))
 
         compile_status, compile_output = subprocess.getstatusoutput(remote_compile_cmd)
 
         # Check for successful compilation
         if redisBuildSucceeded(compile_output, with_modules):
             # Verify the binary exists
-            verify_cmd = (
-                f'ssh -q -o "StrictHostKeyChecking no" {pareOSUser}@{server_ip} -C "'
-                f'test -x {redisBinaryBase}redis-{version}/src/redis-server && echo EXISTS"'
-            )
+            verify_cmd = sshCommand(
+                server_ip,
+                'test -x ' + shq(f'{redisBinaryBase}redis-{version}/src/redis-server') + ' && echo EXISTS')
             verify_status, verify_output = subprocess.getstatusoutput(verify_cmd)
             
             if 'EXISTS' in verify_output:
@@ -4582,11 +4579,12 @@ def make_redis_cluster_wv(nodes_string, replication_number, redis_version=None):
         else:
             binary_dir = redisBinaryDir
         
-        # Build cluster create command
+        # Build cluster create command (every node address is quoted)
+        nodes_quoted = ' '.join(shq(node) for node in str(nodes_string).split())
         if replication_number == '0':
-            cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_string} --cluster-yes"
+            cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_quoted} --cluster-yes"
         else:
-            cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_string} --cluster-replicas {replication_number} --cluster-yes"
+            cluster_string = f"{binary_dir}src/redis-cli --cluster create {nodes_quoted} --cluster-replicas {shq(replication_number)} --cluster-yes"
         
         if redisPwdAuthentication == 'on':
             cluster_string += f' -a {shlex.quote(str(redisPwd))}'
