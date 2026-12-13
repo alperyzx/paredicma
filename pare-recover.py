@@ -27,7 +27,10 @@ STAGING = 'recovery'
 def get_password():
     password = os.environ.get('PARE_REDIS_PASSWORD')
     if password is None:
-        password = getpass.getpass('Redis password (empty if none): ')
+        try:
+            password = getpass.getpass('Redis password (empty if none): ')
+        except (EOFError, KeyboardInterrupt):
+            raise rec.RecoverError('No Redis password: set PARE_REDIS_PASSWORD (or run in a terminal to be asked).')
     return password
 
 
@@ -263,43 +266,52 @@ def cmd_check(args):
     return 1 if failed else 0
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--dir', default=STAGING, help='staging directory (default: %(default)s)')
     parser.add_argument('--redis-cli', default='redis-cli', help='redis-cli binary (default: from PATH)')
+    # The same two options are accepted after the step name too ("plan --redis-cli /x/redis-cli"). SUPPRESS keeps a
+    # value given before the step name from being overwritten by a default.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--dir', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument('--redis-cli', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest='command', required=True)
-    p = sub.add_parser('discover', help='read the cluster (read-only)')
+    p = sub.add_parser('discover', parents=[common], help='read the cluster (read-only)')
     p.add_argument('--seed', required=True, help='any node, host:port')
     p.add_argument('--rename', action='append', metavar='COMMAND=name',
                    help='a renamed command the cluster answers to now, e.g. CONFIG=cfgx (repeatable)')
     p.set_defaults(func=cmd_discover)
-    p = sub.add_parser('renames', help='find renamed or disabled commands, verify names, propose new ones (read-only)')
+    p = sub.add_parser('renames', parents=[common], help='find renamed or disabled commands, verify names, propose new ones (read-only)')
     p.add_argument('--rename', action='append', metavar='COMMAND=name',
                    help='a name you know and the cluster uses now; verified on every node (repeatable)')
     p.set_defaults(func=cmd_renames)
-    p = sub.add_parser('generate', help='write pareConfig.py and pareNodeList.py into the staging directory')
+    p = sub.add_parser('generate', parents=[common], help='write pareConfig.py and pareNodeList.py into the staging directory')
     p.add_argument('--ssh-user', required=True, help='the OS user Paredicma uses over ssh (pareOSUser)')
     p.add_argument('--project', help='project name (default: derived from the data directory)')
     p.add_argument('--manager-ip', help='address of this manager host (default: detected)')
     p.add_argument('--web-port', type=int, default=8000)
     p.add_argument('--cpu-cores', help='CPU cores to pin every node to, e.g. 1,2 (default: no pinning)')
     p.set_defaults(func=cmd_generate)
-    p = sub.add_parser('check', help='permission and data-file pre-flight on every server (read-only)')
+    p = sub.add_parser('check', parents=[common], help='permission and data-file pre-flight on every server (read-only)')
     p.add_argument('--ssh-user', required=True, help='the OS user Paredicma uses over ssh (pareOSUser)')
     p.add_argument('--manager-ip', help='address of this manager host, so it is not reached over ssh')
     p.set_defaults(func=cmd_check)
-    p = sub.add_parser('plan', help='regenerate the configs and compare them with the live nodes (read-only)')
+    p = sub.add_parser('plan', parents=[common], help='regenerate the configs and compare them with the live nodes (read-only)')
     p.add_argument('--accept-renames', action='store_true',
                    help='FLUSHALL/FLUSHDB differ from the nodes and you follow the rollout procedure')
     p.set_defaults(func=cmd_plan)
-    p = sub.add_parser('apply', help='install the configs and recreate nodes.conf (no restart)')
+    p = sub.add_parser('apply', parents=[common], help='install the configs and recreate nodes.conf (no restart)')
     p.add_argument('--ssh-user', required=True)
     p.add_argument('--manager-ip')
     p.add_argument('--yes', action='store_true', help='do not ask for confirmation')
     p.add_argument('--accept-renames', action='store_true',
                    help='FLUSHALL/FLUSHDB differ from the nodes and you follow the rollout procedure')
     p.set_defaults(func=cmd_apply)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     try:
         return args.func(args)
     except (rec.RecoverError, rec.sec.InputError) as e:

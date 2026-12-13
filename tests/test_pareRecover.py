@@ -365,6 +365,35 @@ class RenamedCommands(unittest.TestCase):
             rec.derive_settings(discovery(node(1, '10.0.0.1', 7001)), 'alper', '', renames={'FLUSHALL': 'x"\nshutdown'})
 
 
+class CommandLine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('pare_recover_cli', os.path.join(os.path.dirname(__file__), '..', 'pare-recover.py'))
+        cls.cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.cli)
+
+    def parse(self, *argv):
+        return self.cli.build_parser().parse_args(list(argv))
+
+    def test_global_options_work_before_and_after_the_step(self):
+        for argv in (('--redis-cli', '/x/redis-cli', 'discover', '--seed', 'h:1'),
+                     ('discover', '--seed', 'h:1', '--redis-cli', '/x/redis-cli'),
+                     ('discover', '--redis-cli', '/x/redis-cli', '--seed', 'h:1')):
+            self.assertEqual(self.parse(*argv).redis_cli, '/x/redis-cli', argv)
+
+    def test_defaults_and_precedence(self):
+        args = self.parse('plan')
+        self.assertEqual((args.redis_cli, args.dir), ('redis-cli', 'recovery'))
+        args = self.parse('--redis-cli', '/a', '--dir', 'd1', 'check', '--ssh-user', 'u')
+        self.assertEqual((args.redis_cli, args.dir), ('/a', 'd1'))          # not reset by the step's own default
+        args = self.parse('--redis-cli', '/a', 'check', '--ssh-user', 'u', '--redis-cli', '/b')
+        self.assertEqual(args.redis_cli, '/b')                              # the later one wins
+        for step in ('discover --seed h:1', 'renames', 'generate --ssh-user u', 'check --ssh-user u', 'plan',
+                     'apply --ssh-user u'):
+            self.assertEqual(self.parse(*step.split(), '--dir', 'x').dir, 'x', step)
+
+
 class OneProbePerServer(unittest.TestCase):
     def test_a_server_that_cannot_be_reached_is_tried_once_not_once_per_node(self):
         nodes = [node(i, '192.0.2.7', 7000 + i) for i in range(1, 7)]
