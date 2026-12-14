@@ -34,7 +34,17 @@ webview: ./run.sh
 <img width="799" height="927" alt="image" src="https://github.com/user-attachments/assets/48357446-2c37-4bf2-990a-ffb993447c3a" />
 
 
-## Unreleased
+## Version: 3.5
+#### Update Date				: 14.12.2026
+#### Release Note			: Recovery CLI (`pare-recover.py`) to bring a running Redis cluster back under Paredicma after the Paredicma directory or node config files were lost, node configs that pin the data directory, and compact Monitor sections that load when opened.
+
+#### Upgrade notes
+- **Nothing on the clusters changes.** The update replaces the Paredicma code on the manager only. Running Redis nodes and their config files are not touched, and no restart is needed.
+- **Node configs written after the update contain a `dir` line** (see *Node configuration now pins the data directory* below). Existing configs are not rewritten.
+- **`pare-recover.py` is executable only from the update after the one that installs it** (the updater that does the first download cannot set the bit): run `chmod a+x pare-recover.py` once, or use `python3 pare-recover.py`.
+- **The updater leaves the `recovery/` directory alone** (it holds the results of a recovery run). It still removes local `.py`, `.sh`, `.txt` and `.json` files that are not in the release, so run `./run.sh --update --dry-run` first and back up the directory.
+- **Fix:** *Update Redis Version in Configuration* (Maintenance) showed its title and description twice.
+
 #### Recovery: bring a running cluster back under Paredicma (`pare-recover.py`)
 **Full guide: [docs/recovery.md](docs/recovery.md)** (prerequisites, every step with its output, renamed commands, troubleshooting).
 
