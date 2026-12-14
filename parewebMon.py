@@ -3275,8 +3275,6 @@ async def maintain():
     <p>After copying binaries, update the Redis version in configuration files:</p>
     
     <div>
-      <p>Update Redis Version in Configuration</p>
-      <p>After copying binaries, update the Redis version in configuration files:</p>
       <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 10px;">
         <button id="update-config-button" class="maintenance-button" onclick="updateRedisConfig()">Update Configuration</button>
         <span>Current Version: <strong id="current-redis-version">Loading...</strong></span>
