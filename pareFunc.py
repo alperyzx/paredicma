@@ -1346,7 +1346,12 @@ def restartAllMasters(newRedisVersion):
                 if isNodeMaster(nodeIP, nodeNumber, portNumber):
                     pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                     if cmdResponse.find(newRedisVersion) == -1:
-                        stopNode(nodeIP, str(nodeNumber), portNumber)
+                        stopResult = stopNode(nodeIP, str(nodeNumber), portNumber)
+                        if not stopResult:
+                            stateResult = False
+                            logWrite(pareLogFile,
+                                     bcolors.FAIL + '!!! Master restart canceled: the old process did not stop in time !!!' + bcolors.ENDC)
+                            continue
                         startNode(nodeIP, str(nodeNumber), portNumber, dedicateCpuCores)
                         # sleep(2)
                         pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
@@ -1387,7 +1392,12 @@ def restartAllSlaves(newRedisVersion):
             if not isNodeMaster(nodeIP, nodeNumber, portNumber):
                 pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                 if cmdResponse.find(newRedisVersion) == -1:
-                    stopNode(nodeIP, str(nodeNumber), portNumber)
+                    stopResult = stopNode(nodeIP, str(nodeNumber), portNumber)
+                    if not stopResult:
+                        stateResult = False
+                        logWrite(pareLogFile,
+                                 bcolors.FAIL + '!!! Slave restart canceled: the old process did not stop in time !!!' + bcolors.ENDC)
+                        continue
                     startNode(nodeIP, str(nodeNumber), portNumber, dedicateCpuCores)
                     pmdStatus, cmdResponse = redisCliQuery(nodeIP, portNumber, ['info', 'server'], grep=['redis_version'])
                     if cmdResponse.find(newRedisVersion) >= 0:
@@ -2208,6 +2218,7 @@ def killNode(nodeIP, nodeNumber, portNumber):
                 turnWhile = False
 
         sleep(2)
+        return True
     elif not is_local_server(nodeIP) and processID != 'NULL' and killNode == 'YES':
         killResult = runArgsTty(sshArgs(nodeIP, 'kill  ' + shq(processID)))
         turnWhile = True
@@ -2221,8 +2232,10 @@ def killNode(nodeIP, nodeNumber, portNumber):
                 logWrite(pareLogFile, bcolors.BOLD + '!!! Redis Node Stopped !!! ' + bcolors.ENDC)
                 turnWhile = False
         sleep(2)
+        return True
     else:
         print('!!!The process canceled!!!')
+        return False
 
 
 def stopNode(nodeIP, nodeNumber, portNumber, non_interactive=False):
@@ -2230,15 +2243,16 @@ def stopNode(nodeIP, nodeNumber, portNumber, non_interactive=False):
     if pingredisNode(nodeIP, portNumber):
         if non_interactive:
             # Non-interactive version for web interface
-            kill_node_non_interactive(nodeIP, nodeNumber, portNumber)
+            return kill_node_non_interactive(nodeIP, nodeNumber, portNumber)
         else:
-            killNode(nodeIP, nodeNumber, portNumber)
+            return killNode(nodeIP, nodeNumber, portNumber)
     else:
         logWrite(pareLogFile,
                  bcolors.FAIL + ':: ' + nodeIP + ' :: WARNING !!! redis node  ' + nodeNumber + 'has been already '
                                                                                                'stopped. The process '
                                                                                                'was canceled.' +
                  bcolors.ENDC)
+        return True
 
 
 def kill_node_non_interactive(nodeIP, nodeNumber, portNumber):
@@ -2253,56 +2267,81 @@ def kill_node_non_interactive(nodeIP, nodeNumber, portNumber):
         processID = processResponse[prCursor + 11:].strip()  # Extract process ID
         if not validPid(processID):
             logWrite(pareLogFile, bcolors.FAIL + f'Cannot stop {nodeIP}:{portNumber}: unexpected process ID' + bcolors.ENDC)
-            return
+            return False
 
         logWrite(pareLogFile, f'Stopping Redis node {nodeIP}:{portNumber} (process ID: {processID})')
 
         if is_local_server(nodeIP):
             # Local node
             killResult = runArgsTty(['kill', processID])
-            wait_for_process_end(processID)
+            stopResult = wait_for_process_end(processID)
         else:
             # Remote node
             killResult = runArgsTty(sshArgs(nodeIP, 'kill ' + shq(processID)))
-            wait_for_remote_process_end(nodeIP, processID)
+            stopResult = wait_for_remote_process_end(nodeIP, processID)
+
+        if not stopResult:
+            logWrite(pareLogFile, bcolors.FAIL + f'!!! Redis Node (PID: {processID}) did not stop in time. Restart canceled !!!' + bcolors.ENDC)
+            return False
 
         logWrite(pareLogFile, bcolors.BOLD + '!!! Redis Node Stopped !!! ' + bcolors.ENDC)
+        return True
 
 
-def wait_for_process_end(processID, max_attempts=12):
-    """Wait for a process to end, checking every 5 seconds"""
-    for i in range(max_attempts):
+def wait_for_process_end(processID):
+    """Wait for a process to end, checking every 10 seconds until 1 minute is over, then every 30 seconds, within 5 minutes"""
+    deadline = time() + 300
+    interval = 10
+    started = time()
+    attempt = 0
+    while time() < deadline:
+        attempt = attempt + 1
         killResult, killOutput = localRedisProcess(processID)
 
         if killOutput.find(processID) == -1:
             return True  # Process has ended
 
-        logWrite(pareLogFile, bcolors.WARNING + f'!!! Redis Node Stopping process continue... (attempt {i+1}/{max_attempts}) !!! Please wait.' + bcolors.ENDC)
-        sleep(5)
+        logWrite(pareLogFile, bcolors.WARNING + f'!!! Redis Node Stopping process continue... (attempt {attempt}) !!! Please wait.' + bcolors.ENDC)
 
-    logWrite(pareLogFile, bcolors.FAIL + f'!!! Redis Node may still be running (PID: {processID}) after {max_attempts} attempts !!!' + bcolors.ENDC)
+        if time() - started >= 60:
+            interval = 30
+        sleep(interval)
+
+    logWrite(pareLogFile, bcolors.FAIL + f'!!! Redis Node may still be running (PID: {processID}) after 5 minutes !!!' + bcolors.ENDC)
     return False
 
 
-def wait_for_remote_process_end(nodeIP, processID, max_attempts=12):
-    """Wait for a process to end on a remote server, checking every 5 seconds"""
-    for i in range(max_attempts):
+def wait_for_remote_process_end(nodeIP, processID):
+    """Wait for a process to end on a remote server, checking every 10 seconds until 1 minute is over, then every 30 seconds, within 5 minutes"""
+    deadline = time() + 300
+    interval = 10
+    started = time()
+    attempt = 0
+    while time() < deadline:
+        attempt = attempt + 1
         killResult, killOutput = runArgs(
             sshArgs(nodeIP, 'ps -ef | grep redis-server | grep ' + shq(processID) + ' | grep -v grep'))
 
         if not killOutput.strip():
             return True  # Process has ended
 
-        logWrite(pareLogFile, bcolors.WARNING + f'!!! Remote Redis Node Stopping process continue... (attempt {i+1}/{max_attempts}) !!! Please wait.' + bcolors.ENDC)
-        sleep(5)
+        logWrite(pareLogFile, bcolors.WARNING + f'!!! Remote Redis Node Stopping process continue... (attempt {attempt}) !!! Please wait.' + bcolors.ENDC)
 
-    logWrite(pareLogFile, bcolors.FAIL + f'!!! Remote Redis Node may still be running (PID: {processID}) after {max_attempts} attempts !!!' + bcolors.ENDC)
+        if time() - started >= 60:
+            interval = 30
+        sleep(interval)
+
+    logWrite(pareLogFile, bcolors.FAIL + f'!!! Remote Redis Node may still be running (PID: {processID}) after 5 minutes !!!' + bcolors.ENDC)
     return False
 
 
 def restartNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores, redis_version=None):
-    stopNode(nodeIP, nodeNumber, portNumber)
+    stopResult = stopNode(nodeIP, nodeNumber, portNumber)
+    if not stopResult:
+        logWrite(pareLogFile, bcolors.FAIL + ':: ' + nodeIP + ' :: ERROR !!! redis node  ' + nodeNumber + ' was not stopped in time. Restart canceled !!!' + bcolors.ENDC)
+        return False
     startNode(nodeIP, nodeNumber, portNumber, dedicateCpuCores, redis_version)
+    return True
 
 
 def logWrite(logfile, message):

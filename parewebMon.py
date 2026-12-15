@@ -1560,6 +1560,7 @@ css_style = """
         html[data-theme="dark"] .modal-footer { background-color: #252525; border-top-color: #444; }
         html[data-theme="dark"] .modal-btn-cancel { background-color: #444; color: #e0e0e0; }
         html[data-theme="dark"] .modal-btn-cancel:hover { background-color: #555; }
+        html[data-theme="dark"] .modal-body .node-address { background-color: #333; color: #4fc3f7; }
         /* ── Manual Light Theme (overrides system dark) ──────────────────── */
         html[data-theme="light"] body { background-color: #f0f0f0 !important; color: #333333 !important; }
         html[data-theme="light"] h1 { color: #ffffff !important; }

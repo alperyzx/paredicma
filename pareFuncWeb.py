@@ -1077,7 +1077,11 @@ def node_action_wv(redisNode, action, confirmed=False):
                 elif action_lower == 'restart':
                     log_messages.append(f"Restarting Redis node {nodeIP}:{portNumber}")
                     # Call stopNode with non_interactive flag first, then startNode
-                    stopNode(nodeIP, node_num_str, portNumber, non_interactive=True)
+                    stopResult = stopNode(nodeIP, node_num_str, portNumber, non_interactive=True)
+                    if not stopResult:
+                        return (f"<p style='color: orange;'><strong>Warning:</strong> The restart of redis node "
+                                + sec.esc(redisNode) + " was canceled: the old process did not stop in time.</p>"
+                                "<p>Stop the old process manually and run the restart again.</p>")
                     startNode(nodeIP, node_num_str, portNumber, dedicateCpuCores)
             else:
                 # Normal action execution for non-stop actions or non-master nodes
@@ -2225,10 +2229,15 @@ def add_delete_node_wv(operation, node_info=None):
                     log_messages.append(f"Stopping Redis process for node {serverIP}:{serverPORT}...")
                     try:
                         # Call stopNode with non_interactive=True
-                        stopNode(serverIP, str(node_id_int), serverPORT, non_interactive=True)
-                        process_stopped = True
-                        log_messages.append(f"Redis process for node {serverIP}:{serverPORT} successfully terminated.")
+                        stop_result = stopNode(serverIP, str(node_id_int), serverPORT, non_interactive=True)
+                        if stop_result:
+                            process_stopped = True
+                            log_messages.append(f"Redis process for node {serverIP}:{serverPORT} successfully terminated.")
+                        else:
+                            process_stopped = False
+                            log_messages.append(f"Warning: Could not stop Redis process for node {serverIP}:{serverPORT}: the old process did not stop in time.")
                     except Exception as stop_error:
+                        process_stopped = False
                         log_messages.append(f"Warning: Could not stop Redis process: {sec.safe_error(stop_error)}")
 
                 # Restore original logWrite
